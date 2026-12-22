@@ -1,0 +1,18 @@
+# Connection checking per driver class. Keys under drivers.<name> in the config win over these.
+org.postgresql.Driver:
+  validConnectionChecker: org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLValidConnectionChecker
+  exceptionSorter: org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLExceptionSorter
+oracle.jdbc.OracleDriver:
+  validConnectionChecker: org.jboss.jca.adapters.jdbc.extensions.oracle.OracleValidConnectionChecker
+  exceptionSorter: org.jboss.jca.adapters.jdbc.extensions.oracle.OracleExceptionSorter
+oracle.jdbc.driver.OracleDriver:
+  validConnectionChecker: org.jboss.jca.adapters.jdbc.extensions.oracle.OracleValidConnectionChecker
+  exceptionSorter: org.jboss.jca.adapters.jdbc.extensions.oracle.OracleExceptionSorter
+com.microsoft.sqlserver.jdbc.SQLServerDriver:
+  validConnectionChecker: org.jboss.jca.adapters.jdbc.extensions.mssql.MSSQLValidConnectionChecker
+com.mysql.cj.jdbc.Driver:
+  validConnectionChecker: org.jboss.jca.adapters.jdbc.extensions.mysql.MySQLValidConnectionChecker
+  exceptionSorter: org.jboss.jca.adapters.jdbc.extensions.mysql.MySQLExceptionSorter
+com.mysql.jdbc.Driver:
+  validConnectionChecker: org.jboss.jca.adapters.jdbc.extensions.mysql.MySQLValidConnectionChecker
+  exceptionSorter: org.jboss.jca.adapters.jdbc.extensions.mysql.MySQLExceptionSorter

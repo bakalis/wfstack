@@ -1,0 +1,44 @@
+version: 1
+localRepository: repo
+managementConsole: { enabled: true, user: "${env:ADMIN_USER}", password: "${env:ADMIN_PASS}" }
+runtimes:
+  old: { wildfly: 10.1.0.Final, java: 8, javaOpts: '-Xmx1g -Da=$1', cli: ['/system-property=runtime.line:add(value=1)'] }
+drivers:
+  pg: { gav: 'org.pg:pg:1.0', module: org.pg, class: org.postgresql.Driver, xaClass: org.pg.Xa }
+services:
+  - name: orders
+    artifact: com.acme:orders-ear
+    version: 1.0
+    runtime: old
+    datasources:
+      - { name: Shared, jndi: 'java:/jdbc/Shared', driver: pg, url: 'jdbc:x://${env:HOST}/db' }
+      - name: OrdersDS
+        jndi: java:jboss/datasources/OrdersDS
+        driver: pg
+        url: jdbc:x:@(DESCRIPTION=(HOST=a)(PORT=1),b="c")
+        user: ${env:DB_USER}
+        password: ${env:DB_PASS}
+        pool: { min: 5, max: 30 }
+      - name: OraXA
+        jndi: java:/jdbc/OraXA
+        driver: pg
+        url: jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=ora)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=BILL)))
+        user: ${env:DB_USER}
+        password: ${env:DB_PASS}
+        xa: true
+    jms:
+      queues:
+        - { name: OrdersQueue, jndi: ['java:/jms/queue/A', 'java:/jms/queue/B'] }
+      topics:
+        - { name: Events, jndi: ['java:/jms/topic/Events'] }
+    cli:
+      - /system-property=orders.host:add(value="${env:HOST}")
+  - name: billing
+    artifact: com.acme:billing-ear
+    version: 1.0
+    runtime: old
+    datasources:
+      - { name: Shared, jndi: 'java:/jdbc/Shared', driver: pg, url: 'jdbc:x://${env:HOST}/db' }
+    jms:
+      queues:
+        - { name: OrdersQueue, jndi: ['java:/jms/queue/A', 'java:/jms/queue/B'] }

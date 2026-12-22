@@ -1,0 +1,23 @@
+# Build output
+target/
+
+# wfstack work folder (cache, generated files)
+.wfstack/
+
+# Logins; never commit. The lock file (*.lock) is meant to be committed.
+.env
+
+# Eclipse
+.classpath
+.factorypath
+.project
+.settings/
+
+# IntelliJ IDEA
+.idea/
+*.iml
+
+# macOS
+.DS_Store
+
+samples/

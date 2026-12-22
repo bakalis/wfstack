@@ -1,0 +1,258 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wfstack configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "runtimes", "services"],
+  "properties": {
+    "version": { "const": 1 },
+    "nexus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repositories": {
+          "type": "array",
+          "items": {
+            "type": ["string", "object"],
+            "minLength": 1,
+            "additionalProperties": false,
+            "required": ["url"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "url": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "allowInsecureHttp": { "type": "boolean" },
+        "credentials": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "maxProperties": 1,
+          "properties": {
+            "fromSettingsXml": { "type": "string", "minLength": 1 },
+            "env": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["user", "password"],
+              "properties": {
+                "user": { "$ref": "#/$defs/envName" },
+                "password": { "$ref": "#/$defs/envName" }
+              }
+            }
+          }
+        },
+        "excludeVersions": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "localRepository": { "type": "string", "minLength": 1 },
+    "startupTimeout": { "type": "integer", "minimum": 1 },
+    "ports": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "http": { "$ref": "#/$defs/port" },
+        "management": { "$ref": "#/$defs/port" },
+        "debug": { "$ref": "#/$defs/port" }
+      }
+    },
+    "managementConsole": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "user": { "type": "string" },
+        "password": { "type": "string" }
+      },
+      "if": { "properties": { "enabled": { "const": true } } },
+      "then": { "required": ["user", "password"] }
+    },
+    "messaging": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "mode": { "enum": ["embedded", "broker"] } }
+    },
+    "wildflyDistribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "gav": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*:[A-Za-z0-9_-][A-Za-z0-9_.-]*:\\{version\\}:tar\\.gz$"
+        },
+        "url": { "type": "string", "pattern": "^https?://.*\\{version\\}.*$" }
+      }
+    },
+    "environment": { "$ref": "#/$defs/environment" },
+    "networks": { "$ref": "#/$defs/resources" },
+    "volumes": { "$ref": "#/$defs/resources" },
+    "components": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type"],
+        "properties": {
+          "type": { "enum": ["container"] },
+          "image": { "type": "string", "minLength": 1 },
+          "platform": { "enum": ["linux/amd64", "linux/arm64"] },
+          "port": { "$ref": "#/$defs/port" },
+          "publish": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[1-9]\\d{0,4}:[1-9]\\d{0,4}$" }
+          },
+          "environment": { "$ref": "#/$defs/environment" },
+          "volumes": { "type": "array", "items": { "type": "string" } },
+          "command": { "type": "array", "items": { "type": "string" } },
+          "ready": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+          "memoryLimit": { "type": "string", "pattern": "^[1-9]\\d*[mg]$" }
+        }
+      }
+    },
+    "runtimes": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["wildfly", "java"],
+        "properties": {
+          "wildfly": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+\\.Final$" },
+          "java": { "enum": [8, 11, 17, 21] },
+          "profile": { "type": "string", "pattern": "^standalone[A-Za-z0-9._-]*\\.xml$" },
+          "image": { "type": "string", "minLength": 1 },
+          "platform": { "enum": ["auto", "linux/amd64"] },
+          "javaOpts": { "type": "string" },
+          "memoryLimit": { "type": "string", "pattern": "^[1-9]\\d*[mg]$" },
+          "environment": { "$ref": "#/$defs/environment" },
+          "networks": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+          "volumes": { "type": "array", "items": { "type": "string" } },
+          "cli": { "$ref": "#/$defs/cli" }
+        }
+      }
+    },
+    "drivers": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["gav", "module", "class"],
+        "properties": {
+          "gav": { "$ref": "#/$defs/gav" },
+          "overrides": {
+            "type": "object",
+            "additionalProperties": false,
+            "patternProperties": { "^java(8|11|17|21)$": { "$ref": "#/$defs/gav" } }
+          },
+          "module": { "type": "string", "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$" },
+          "class": { "$ref": "#/$defs/className" },
+          "xaClass": { "$ref": "#/$defs/className" },
+          "xaUrlProperty": { "type": "string", "minLength": 1 },
+          "validConnectionChecker": { "$ref": "#/$defs/className" },
+          "exceptionSorter": { "$ref": "#/$defs/className" }
+        }
+      }
+    },
+    "services": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "artifact", "runtime"],
+        "properties": {
+          "name": { "$ref": "#/$defs/name" },
+          "artifact": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*(:[A-Za-z0-9_-][A-Za-z0-9_.-]*){1,2}$"
+          },
+          "version": { "$ref": "#/$defs/mavenVersion" },
+          "runtime": { "type": "string" },
+          "datasources": { "type": "array", "items": { "$ref": "#/$defs/datasource" } },
+          "jms": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "queues": { "type": "array", "items": { "$ref": "#/$defs/destination" } },
+              "topics": { "type": "array", "items": { "$ref": "#/$defs/destination" } }
+            }
+          },
+          "environment": { "$ref": "#/$defs/environment" },
+          "systemProperties": {
+            "type": "object",
+            "propertyNames": { "pattern": "^[A-Za-z0-9_.-]+$" },
+            "additionalProperties": { "type": "string" }
+          },
+          "cli": { "$ref": "#/$defs/cli" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" },
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "envName": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+    "environment": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/envName" },
+      "additionalProperties": { "type": "string" }
+    },
+    "resources": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "properties": {
+          "external": { "type": "boolean" },
+          "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$" }
+        }
+      }
+    },
+    "mavenVersion": { "type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.+-]*$" },
+    "gav": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*(:[A-Za-z0-9_-][A-Za-z0-9_.+-]*){2}$"
+    },
+    "className": { "type": "string", "pattern": "^[A-Za-z_$][\\w$]*(\\.[A-Za-z_$][\\w$]*)*$" },
+    "jndi": { "type": "string", "pattern": "^java:.+$" },
+    "cli": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "datasource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "jndi", "driver", "url"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+$" },
+        "jndi": { "$ref": "#/$defs/jndi" },
+        "driver": { "type": "string" },
+        "url": { "type": "string", "minLength": 1 },
+        "user": { "type": "string" },
+        "password": { "type": "string" },
+        "xa": { "type": "boolean" },
+        "pool": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "min": { "type": "integer", "minimum": 0 },
+            "max": { "type": "integer", "minimum": 1 }
+          }
+        }
+      }
+    },
+    "destination": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "jndi"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+$" },
+        "jndi": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/jndi" } }
+      }
+    }
+  }
+}
