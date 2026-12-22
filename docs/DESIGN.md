@@ -736,7 +736,7 @@ The tool must behave the same on five host types: Windows with Docker Desktop (W
 
 ## Project structure and tech stack
 
-One Maven module, Java 21, package root `dev.wfstack` (**MISSING-10:** the real groupId and package root). Each pipeline stage is one package with a narrow interface, so stages can be tested alone and the agent can build them in milestone order.
+One Maven module, Java 21, groupId and package root `com.bakalis.wfstack`. Each pipeline stage is one package with a narrow interface, so stages can be tested alone and the agent can build them in milestone order.
 
 **Source layout**
 
@@ -746,7 +746,7 @@ wfstack/
   .gitattributes                      # LF for templates and scripts (X4)
   CLAUDE.md                           # build/test commands, pointer to docs/DESIGN.md
   docs/DESIGN.md                      # this document
-  src/main/java/dev/wfstack/
+  src/main/java/com/bakalis/wfstack/
     cli/          WfstackCommand + one class per subcommand (picocli)
     config/       StackConfig records, ConfigLoader (YAML + schema + env references)
     resolve/      ArtifactResolver, LocalRepository, NexusClient, MavenMetadata, LockFile, SettingsReader
@@ -980,7 +980,7 @@ Nine milestones, built strictly in order. 0 to 6 are built (see Status), 7 and 8
 
 ## Missing information
 
-Fifteen facts are still open; MISSING-01, 03 and 17 are answered. None blocks milestones 0–2; each has a default the agent implements until the user answers. Items marked *inspect* will be answered by running milestone 1 on the real EARs.
+Fourteen facts are still open; MISSING-01, 03, 10 and 17 are answered. None blocks milestones 0–2; each has a default the agent implements until the user answers. Items marked *inspect* will be answered by running milestone 1 on the real EARs.
 
 | ID | Missing | Default until answered | Answered by | Needed by milestone |
 | --- | --- | --- | --- | --- |
@@ -993,7 +993,7 @@ Fifteen facts are still open; MISSING-01, 03 and 17 are answered. None blocks mi
 | MISSING-07 | Whether machines can download WildFly from github.com and download.jboss.org | Public URLs; Nexus `wildflyDistribution` option available | User | 3 |
 | MISSING-08 | Detailed design of shared broker mode, especially on WildFly 10 | Design drafted in *Shared Artemis broker*; five questions left for the spike | Spike | 7 |
 | MISSING-09 | Docker Desktop, Rancher Desktop or Podman Desktop | Docker Desktop | User | 5 |
-| MISSING-10 | Maven groupId and Java package root for the tool | `dev.wfstack` | User | 0 |
+| MISSING-10 | Maven groupId and Java package root for the tool | **Answered:** `com.bakalis.wfstack` | User | 0 |
 | MISSING-11 | Release channel, and whether macOS builds must be signed and notarised | GitHub Releases, unsigned | User | 5 |
 | MISSING-12 | CI system, and whether it has arm64 Linux runners | GitHub Actions | User | 0 |
 | MISSING-13 | The real list of services, their runtimes, and the WildFly and Java version each needs | Example config only | User + inspect | 3 |
