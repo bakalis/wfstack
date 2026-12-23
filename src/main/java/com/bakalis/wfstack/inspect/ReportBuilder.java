@@ -107,10 +107,13 @@ final class ReportBuilder {
       root = path.substring(path.lastIndexOf('/') + 1).replaceFirst("(?i)\\.war$", "");
     }
     // WildFly serves ROOT.war at the top.
-    root = root.equals("ROOT") ? "/" : root;
+    contextRoot(root.equals("ROOT") ? "/" : root, path);
+  }
+
+  void contextRoot(String root, String path) {
     // One form for each path, so that they can be compared.
-    root = "/" + root.replaceFirst("^/+", "").replaceFirst("/+$", "");
-    contextRoots.add(new ContextRoot(root, path));
+    String normal = "/" + root.replaceFirst("^/+", "").replaceFirst("/+$", "");
+    contextRoots.add(new ContextRoot(normal, path));
   }
 
   void consumed(String name, DestinationType type, String adapter, String location) {

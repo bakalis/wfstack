@@ -367,6 +367,8 @@ This starts an nginx that sends each request to the right WildFly by its path. I
 context root `/orders`, it is at `http://localhost:8000/orders`, whichever runtime it is on. `plan` and
 `status` list all addresses.
 
+- Paths come from `application.xml`, `jboss-web.xml`, WAR names, and `META-INF/jboss-webservices.xml` in
+  EJB JARs. A path that web services get in another way, such as `@WebContext`, is not found yet.
 - The ports of the WildFly servers stay open too. Admin consoles and remote EJB calls do not go
   through the proxy.
 - No two services may have the same context root then, also not on different runtimes (check C15).

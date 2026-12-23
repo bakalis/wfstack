@@ -149,6 +149,29 @@ class EarInspectorTest {
   }
 
   @Test
+  void findsContextRootsOfWebServicesInEjbJars() {
+    String descriptor =
+        """
+        <webservices xmlns="http://www.jboss.com/xml/ns/javaee"><context-root>%s</context-root>
+        </webservices>\
+        """;
+    String inJar = "META-INF/jboss-webservices.xml";
+    var ear =
+        archive()
+            .nested("users.jar", archive().file(inJar, descriptor.formatted("/users/")))
+            .nested("plain.jar", archive().file(inJar, "<webservices/>"))
+            // WildFly uses neither of these.
+            .nested("lib/x.jar", archive().file(inJar, descriptor.formatted("/library")))
+            .nested(
+                "shop.war",
+                archive().file("WEB-INF/jboss-webservices.xml", descriptor.formatted("/other")));
+
+    assertThat(inspect(ear).contextRoots())
+        .containsExactlyInAnyOrder(
+            new ContextRoot("/users", "users.jar"), new ContextRoot("/shop", "shop.war"));
+  }
+
+  @Test
   void inspectsModulesThatArePackedAsFolders() {
     var ear =
         archive()

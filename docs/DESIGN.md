@@ -29,7 +29,7 @@ On 23 December 2026, milestones 0 to 6 are built and work with three sample serv
 | 5 | `redeploy`, `logs`, `up --dev`, port check, admin console, app image | The manual smoke test on Windows and on a Mac, with an image built by CI |
 | 6 | Components of type container, component addresses, system properties per service | A database or other component that the real services need |
 
-- **Tests:** 282 unit tests pass. A separate integration test sends a message through ActiveMQ's resource adapter on WildFly 10, 23 and 42, and reaches all three through the proxy. Two others start real WildFly 10, 26 and 42 servers with PostgreSQL. They also cover environment variables, an external network, volumes and a database component.
+- **Tests:** 283 unit tests pass. A separate integration test sends a message through ActiveMQ's resource adapter on WildFly 10, 23 and 42, and reaches all three through the proxy. Two others start real WildFly 10, 26 and 42 servers with PostgreSQL. They also cover environment variables, an external network, volumes and a database component.
 - **Samples:** billing (WildFly 10, Java 8), orders (26, Java 11) and shipping (33, Java 17) run together with a PostgreSQL component, each with its own database connection and queue.
 - **Next:** the user wants a shared broker and room for other kinds, such as Kafka. Components are built; the two brokers are planned in *Shared Artemis broker* and *Kafka broker*.
 - **Biggest open risk:** no real service has run yet. Running `inspect` and `validate` on the real EARs comes before milestone 7.
@@ -457,7 +457,7 @@ The inspector opens each EAR, including nested WARs, EJB JARs and `lib/` JARs, a
 | --- | --- | --- |
 | Highest bytecode version | Read the class-file major version of every `.class` (52 = Java 8, 55 = 11, 61 = 17, 65 = 21); report the max and which archive it is in | Check against runtime Java version |
 | EE namespace | References to `javax/ejb`, `javax/persistence`, `javax/servlet`, `javax/jms`, `javax/inject` vs the `jakarta/...` equivalents, from constant pools | Check against WildFly range |
-| Context roots | `META-INF/application.xml` `<context-root>`; for WARs without one, the WAR file name without `.war` | Clash detection in a shared container; status URLs |
+| Context roots | `META-INF/application.xml` `<context-root>`; for WARs without one, the WAR file name without `.war`; for web services in an EJB JAR, `<context-root>` in its `META-INF/jboss-webservices.xml` | Clash detection in a shared container; status URLs |
 | JMS destinations consumed | `@MessageDriven` activation config (`destination`, `destinationLookup`, `destinationType`); `ejb-jar.xml` and `jboss-ejb3.xml` MDB entries | JMS declaration check; cross-container messaging detection |
 | JMS destinations produced | `@Resource(lookup=...)` / `@Resource(mappedName=...)` on fields of type `javax/jakarta.jms.Queue` or `Topic`; `<resource-env-ref>` and `<message-destination-ref>` in descriptors; string constants starting with `java:/jms/` or `java:jboss/exported/jms/` (reported as "possible") | Same |
 | Bundled JMS or datasource definitions | Files matching `*-jms.xml` and `*-ds.xml`; `@DataSourceDefinition`; `<data-source>` in `application.xml` / `web.xml` | Warn about duplicates with config-declared resources |
@@ -1193,6 +1193,7 @@ Where the code settles or departs from the text above.
 - **Image:** `wfstack/proxy:<hash>` is nginx plus the generated `nginx.conf`. A mounted file would fail on a remote Docker, and Compose does not notice when its content changes.
 - **Names are looked up for each request** with Docker's name server, because `up` can give a WildFly container another address while the proxy keeps running.
 - **`Host`** is passed on with the port, because WildFly builds redirects from it. The `Upgrade` header is passed on for WebSockets only: Java clients offer HTTP/2 with it, and newer WildFly versions then leave out the redirect from `/orders` to `/orders/`.
+- **Web services in EJB JARs** have a context root without any WAR, in `jboss-webservices.xml`. The inspector reads it, so the proxy, C4 and C15 cover it. One that is set with `@WebContext`, or not set at all, is not found yet.
 - **Context roots** come from the EARs, so they are quoted in `nginx.conf` and cannot add settings to it.
 - **`redeploy`** copies the new `nginx.conf` in and reloads nginx if a context root changed. The next `up` replaces the container.
 - **Not included:** HTTPS, routing by host name, routes to components.

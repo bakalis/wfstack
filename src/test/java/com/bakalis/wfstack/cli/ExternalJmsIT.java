@@ -165,6 +165,29 @@ class ExternalJmsIT {
     return writer.toByteArray();
   }
 
+  /** A stateless bean with the web service method "String echo()". */
+  private static byte[] webService(String ee) {
+    var writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+    writer.visit(52, Opcodes.ACC_PUBLIC, "it/Echo", null, "java/lang/Object", null);
+    writer.visitAnnotation("L" + ee + "/ejb/Stateless;", true).visitEnd();
+    writer.visitAnnotation("L" + ee + "/jws/WebService;", true).visitEnd();
+    var init = writer.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
+    init.visitCode();
+    init.visitVarInsn(Opcodes.ALOAD, 0);
+    init.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+    init.visitInsn(Opcodes.RETURN);
+    init.visitMaxs(0, 0);
+    init.visitEnd();
+    var echo = writer.visitMethod(Opcodes.ACC_PUBLIC, "echo", "()Ljava/lang/String;", null, null);
+    echo.visitCode();
+    echo.visitLdcInsn("echo");
+    echo.visitInsn(Opcodes.ARETURN);
+    echo.visitMaxs(0, 0);
+    echo.visitEnd();
+    writer.visitEnd();
+    return writer.toByteArray();
+  }
+
   private void writeWar(Server server, String page) throws Exception {
     writeWar(server, page, "/it-" + server.name());
   }
@@ -244,6 +267,24 @@ class ExternalJmsIT {
       text.append(
           "  - { name: %1$s, type: war, artifact: 'it:it-%1$s', version: 1, runtime: %1$s }\n"
               .formatted(server.name()));
+    }
+    // An EAR without a WAR: the path of its web service is in the EJB JAR.
+    for (Server server : SERVERS) {
+      String name = "ws-" + server.name();
+      Path ear = folder.resolve("repo/it/" + name + "/1/" + name + "-1.ear");
+      Files.createDirectories(ear.getParent());
+      var jar =
+          archive()
+              .file("it/Echo.class", webService(server.ee()))
+              .file(
+                  "META-INF/jboss-webservices.xml",
+                  "<webservices xmlns=\"http://www.jboss.com/xml/ns/javaee\"><context-root>/soap/"
+                      + server.name()
+                      + "</context-root></webservices>");
+      archive().nested("beans.jar", jar).writeTo(ear);
+      text.append(
+          "  - { name: %1$s, artifact: 'it:%1$s', version: 1, runtime: %2$s }\n"
+              .formatted(name, server.name()));
     }
     config = Files.writeString(folder.resolve("jms-it.yaml"), text).toString();
   }
@@ -334,6 +375,7 @@ class ExternalJmsIT {
         String root = "http://localhost:" + PROXY + "/it-" + name;
         assertThat(get(PROXY, "/it-" + name + "/"))
             .isEqualTo("received=from " + name + " module=it.Marker");
+        assertThat(get(PROXY, "/soap/" + name + "/Echo?wsdl")).contains("definitions", "echo");
         var redirect =
             http.send(HttpRequest.newBuilder(URI.create(root)).build(), BodyHandlers.ofString());
         assertThat(redirect.headers().firstValue("Location")).hasValue(root + "/");

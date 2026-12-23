@@ -135,6 +135,13 @@ final class ArchiveFindings {
         jbossWebContextRoot = root.childText("context-root");
         jbossDescriptor(root, location);
       }
+      case "jboss-webservices.xml" -> {
+        // The web services of an EJB JAR get a path of their own; in a WAR they use the WAR's.
+        String contextRoot = root.childText("context-root");
+        if (archive.role() == Role.MODULE && contextRoot != null) {
+          report.contextRoot(contextRoot, archive.path());
+        }
+      }
       case "jboss-app.xml", "jboss-ejb3.xml" -> jbossDescriptor(root, location);
       case "persistence.xml" -> {
         for (String element : List.of("jta-data-source", "non-jta-data-source")) {

@@ -31,7 +31,7 @@ public final class EarInspector {
   private static final Pattern DESCRIPTOR =
       Pattern.compile(
           "(?:META-INF|WEB-INF|WEB-INF/classes/META-INF)/(?:application|jboss-app|web|jboss-web"
-              + "|ejb-jar|jboss-ejb3|persistence|jboss-deployment-structure|jboss-ejb-client)\\.xml"
+              + "|ejb-jar|jboss-ejb3|persistence|jboss-deployment-structure|jboss-ejb-client|jboss-webservices)\\.xml"
               + "|.*-(?:ds|jms)\\.xml");
   private static final Pattern UNPACKED_MODULE = Pattern.compile("(?i)([^/]+\\.(?:war|jar))/.+");
 
