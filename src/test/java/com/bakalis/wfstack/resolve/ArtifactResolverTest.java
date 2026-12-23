@@ -36,7 +36,7 @@ class ArtifactResolverTest {
       WireMockExtension.newInstance().options(wireMockConfig().dynamicPort()).build();
 
   private static final String FOLDER = "/com/acme/orders-ear/";
-  private static final Coordinates LATEST = Coordinates.ear("com.acme:orders-ear", null);
+  private static final Coordinates LATEST = Coordinates.of("com.acme:orders-ear", "ear", null);
 
   @TempDir Path folder;
   private final StringWriter messages = new StringWriter();
@@ -174,7 +174,7 @@ class ArtifactResolverTest {
   void includesTheClassifierInTheFileName() throws Exception {
     inNexus("one", "1.0/orders-ear-1.0-full.ear", "classified");
 
-    var found = resolve(Coordinates.ear("com.acme:orders-ear:full", "1.0"), null);
+    var found = resolve(Coordinates.of("com.acme:orders-ear:full", "ear", "1.0"), null);
 
     assertThat(found.file()).hasContent("classified");
     assertThat(found.coordinates()).hasToString("com.acme:orders-ear:ear:full:1.0");
@@ -280,5 +280,24 @@ class ArtifactResolverTest {
     assertThat(resolver().resolveFromUrl(server, url, checksum).file()).hasContent("server");
     offline = true;
     assertThat(resolver().resolveFromUrl(server, url, checksum).file()).hasContent("server");
+  }
+
+  @Test
+  void latestSkipsVersionsWithoutTheFile() throws Exception {
+    metadata("one", "1.2", "1.0", "1.1", "1.2");
+    inNexus("two", "1.0/orders-ear-1.0.ear", "one");
+
+    assertThat(resolve(LATEST, null).coordinates().version()).isEqualTo("1.0");
+    assertThat(messages.toString())
+        .contains("using 1.0, because there is no .ear file for 1.2, 1.1");
+  }
+
+  @Test
+  void latestGivesUpWhenNoVersionHasTheFile() {
+    metadata("one", "1.2", "1.1", "1.2");
+
+    assertThatThrownBy(() -> resolve(LATEST, null))
+        .isInstanceOf(WfstackException.class)
+        .hasMessageContaining("no .ear file for 1.2, 1.1");
   }
 }

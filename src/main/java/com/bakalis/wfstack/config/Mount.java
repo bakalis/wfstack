@@ -10,7 +10,6 @@ import java.util.regex.Pattern;
 public record Mount(String source, String target, boolean readOnly) {
   // Greedy, so the colon in C:\data belongs to the source.
   private static final Pattern FORMAT = Pattern.compile("(.+):(/[A-Za-z0-9._/-]+?)/?(:ro|:rw)?");
-  private static final Pattern PATH = Pattern.compile("(?:[./~$]|[A-Za-z]:[\\\\/]).*");
 
   /** Null when the text has another format. */
   public static Mount parse(String text) {
@@ -22,7 +21,7 @@ public record Mount(String source, String target, boolean readOnly) {
 
   /** False for the name of a volume. */
   public boolean isPath() {
-    return PATH.matcher(source).matches();
+    return HostPath.isPath(source);
   }
 
   /**
@@ -33,10 +32,6 @@ public record Mount(String source, String target, boolean readOnly) {
     if (source.contains("${env:")) {
       return source;
     }
-    String path =
-        source.equals("~") || source.startsWith("~/")
-            ? System.getProperty("user.home") + source.substring(1)
-            : source;
-    return configFile.toAbsolutePath().resolveSibling(path).normalize().toString();
+    return HostPath.resolve(source, configFile).toString();
   }
 }

@@ -5,6 +5,9 @@ COPY --chown=jboss:jboss drivers/ /tmp/wfstack/drivers/
 COPY --chown=jboss:jboss configure.cli /tmp/wfstack/configure.cli
 COPY --chown=jboss:jboss start.sh /opt/jboss/wfstack-start.sh
 COPY --chown=jboss:jboss deploy.sh /opt/jboss/wfstack-deploy.sh
+{% if c.modules is not empty %}
+COPY --chown=jboss:jboss modules/ $JBOSS_HOME/modules/
+{% endif %}
 USER jboss
 RUN mkdir -p /tmp/wfstack/incoming
 RUN $JBOSS_HOME/bin/jboss-cli.sh --file=/tmp/wfstack/configure.cli \
@@ -19,6 +22,9 @@ RUN [ -e {{ m.target }} ] || install -d -o jboss -g jboss {{ m.target }}
 {% endif %}
 {% endfor %}
 USER jboss
+{% endif %}
+{% if c.adapters is not empty %}
+COPY --chown=jboss:jboss adapters/ $JBOSS_HOME/standalone/deployments/
 {% endif %}
 {% if c.debugPort is null %}
 COPY --chown=jboss:jboss deployments/ $JBOSS_HOME/standalone/deployments/

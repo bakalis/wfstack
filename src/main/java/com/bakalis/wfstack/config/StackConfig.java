@@ -12,7 +12,10 @@ import java.util.TreeSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-/** The config file. Values still contain their {@code ${env:NAME}} references. */
+/**
+ * The config file. Values that are read when the containers start still contain their {@code
+ * ${env:NAME}} references; all others are filled in. See {@link EnvironmentReferences}.
+ */
 public record StackConfig(
     Nexus nexus,
     String localRepository,
@@ -27,6 +30,8 @@ public record StackConfig(
     Map<String, Component> components,
     Map<String, Runtime> runtimes,
     Map<String, Driver> drivers,
+    Map<String, Module> modules,
+    Map<String, ResourceAdapter> resourceAdapters,
     List<Service> services) {
 
   public StackConfig {
@@ -44,6 +49,8 @@ public record StackConfig(
     volumes = resources(volumes);
     components = new TreeMap<>(Objects.requireNonNullElse(components, Map.of()));
     drivers = Objects.requireNonNullElse(drivers, Map.of());
+    modules = Objects.requireNonNullElse(modules, Map.of());
+    resourceAdapters = Objects.requireNonNullElse(resourceAdapters, Map.of());
   }
 
   /** A name without settings, as in "backend:", is a null in YAML. */
@@ -76,6 +83,19 @@ public record StackConfig(
     return merged;
   }
 
+  /** The service must exist. */
+  public Service service(String name) {
+    return services.stream().filter(s -> s.name().equals(name)).findFirst().orElseThrow();
+  }
+
+  public List<Module> modulesOf(String runtime) {
+    return runtimes.get(runtime).modules().stream().map(modules::get).toList();
+  }
+
+  public List<ResourceAdapter> resourceAdaptersOf(String runtime) {
+    return runtimes.get(runtime).resourceAdapters().stream().map(resourceAdapters::get).toList();
+  }
+
   /** Variables that the server configuration reads when WildFly starts. */
   public Set<String> variablesReadBy(String runtime) {
     Stream<String> ofServices =
@@ -86,7 +106,14 @@ public record StackConfig(
                         service.cli().stream(), service.systemProperties().values().stream()),
                     service.datasources().stream()
                         .flatMap(ds -> Stream.of(ds.jndi(), ds.url(), ds.user(), ds.password()))));
-    return Stream.concat(runtimes.get(runtime).cli().stream(), ofServices)
+    Stream<String> ofAdapters =
+        runtimes.get(runtime).resourceAdapters().stream()
+            .map(resourceAdapters::get)
+            // ConfigRules reports a name that does not exist.
+            .filter(Objects::nonNull)
+            .flatMap(ResourceAdapter::propertyValues);
+    return Stream.of(runtimes.get(runtime).cli().stream(), ofAdapters, ofServices)
+        .flatMap(texts -> texts)
         .filter(Objects::nonNull)
         .flatMap(text -> Environment.namesIn(text).stream())
         .collect(Collectors.toCollection(TreeSet::new));
@@ -170,8 +197,12 @@ public record StackConfig(
       Map<String, String> environment,
       List<String> networks,
       List<String> volumes,
+      List<String> modules,
+      List<String> resourceAdapters,
       List<String> cli) {
     public Runtime {
+      modules = Objects.requireNonNullElse(modules, List.of());
+      resourceAdapters = Objects.requireNonNullElse(resourceAdapters, List.of());
       environment = Objects.requireNonNullElse(environment, Map.of());
       volumes = Objects.requireNonNullElse(volumes, List.of());
       profile = Objects.requireNonNullElse(profile, "standalone.xml");
@@ -215,9 +246,93 @@ public record StackConfig(
     }
   }
 
+  /** A server module: JARs that applications can depend on. The name may end with ":slot". */
+  public record Module(String name, List<String> jars, List<String> dependencies) {
+    public Module {
+      dependencies = Objects.requireNonNullElse(dependencies, List.of());
+    }
+  }
+
+  /** A RAR with its settings. The artifact is a path or Maven coordinates. */
+  public record ResourceAdapter(
+      String artifact,
+      String fileName,
+      String transactionSupport,
+      boolean defaultForBeans,
+      Map<String, String> properties,
+      List<ConnectionFactory> connectionFactories,
+      List<AdminObject> adminObjects) {
+    public ResourceAdapter {
+      properties = Objects.requireNonNullElse(properties, Map.of());
+      connectionFactories = Objects.requireNonNullElse(connectionFactories, List.of());
+      adminObjects = Objects.requireNonNullElse(adminObjects, List.of());
+    }
+
+    /** The name that applications use in "deployment.NAME". */
+    public String deployedAs() {
+      if (fileName != null) {
+        return fileName;
+      }
+      return HostPath.isPath(artifact)
+          ? artifact.substring(Math.max(artifact.lastIndexOf('/'), artifact.lastIndexOf('\\')) + 1)
+          : artifact.split(":")[1] + ".rar";
+    }
+
+    public Stream<String> jndiNames() {
+      return Stream.concat(
+          connectionFactories.stream().map(ConnectionFactory::jndi),
+          adminObjects.stream().map(AdminObject::jndi));
+    }
+
+    Stream<String> propertyValues() {
+      return Stream.of(
+              Stream.of(properties),
+              connectionFactories.stream().map(ConnectionFactory::properties),
+              adminObjects.stream().map(AdminObject::properties))
+          .flatMap(maps -> maps)
+          .flatMap(map -> map.values().stream());
+    }
+  }
+
+  public record ConnectionFactory(
+      String name,
+      String jndi,
+      @JsonProperty("class") String factoryClass,
+      Map<String, String> properties,
+      Pool pool) {
+    public ConnectionFactory {
+      properties = Objects.requireNonNullElse(properties, Map.of());
+      pool = Objects.requireNonNullElse(pool, new Pool(null, null));
+    }
+  }
+
+  /** Something the adapter puts into JNDI, such as a queue. */
+  public record AdminObject(
+      String name,
+      String jndi,
+      @JsonProperty("class") String objectClass,
+      Map<String, String> properties) {
+    public AdminObject {
+      properties = Objects.requireNonNullElse(properties, Map.of());
+    }
+  }
+
+  public enum ServiceType {
+    @JsonProperty("ear")
+    EAR,
+    @JsonProperty("war")
+    WAR;
+
+    public String extension() {
+      return name().toLowerCase(java.util.Locale.ROOT);
+    }
+  }
+
   public record Service(
       String name,
       String artifact,
+      ServiceType type,
+      String fileName,
       String version,
       String runtime,
       List<Datasource> datasources,
@@ -226,11 +341,23 @@ public record StackConfig(
       Map<String, String> systemProperties,
       List<String> cli) {
     public Service {
+      type = Objects.requireNonNullElse(type, ServiceType.EAR);
       systemProperties = Objects.requireNonNullElse(systemProperties, Map.of());
       environment = Objects.requireNonNullElse(environment, Map.of());
       datasources = Objects.requireNonNullElse(datasources, List.of());
       jms = Objects.requireNonNullElse(jms, new Jms(null, null));
       cli = Objects.requireNonNullElse(cli, List.of());
+    }
+
+    /**
+     * The file name in the server. WildFly derives a WAR's context root from it, so there it has no
+     * version.
+     */
+    public String deployedAs(String artifactFile) {
+      if (fileName != null) {
+        return fileName;
+      }
+      return type == ServiceType.WAR ? artifact.split(":")[1] + ".war" : artifactFile;
     }
   }
 

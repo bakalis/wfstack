@@ -23,7 +23,7 @@ import picocli.CommandLine.ParentCommand;
 @Command(
     name = "redeploy",
     description = {
-      "Replace one service's EAR in its running container.",
+      "Replace one service's EAR or WAR in its running container.",
       "Other changes to the config, such as a new datasource, need `up`."
     })
 final class RedeployCommand implements Callable<Integer> {
@@ -51,7 +51,7 @@ final class RedeployCommand implements Callable<Integer> {
     ContainerPlan container = container(loaded, stack.plan());
     var checker = new HealthChecker(docker, stack.project());
     var only = stack.plan().only(container.withServices(List.of()));
-    if (!checker.check(only).isHealthy()) {
+    if (!checker.check(only).containers().getFirst().isRunning()) {
       throw new WfstackException(container.name() + " is not running; use `up` first");
     }
     var report =

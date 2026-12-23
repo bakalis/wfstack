@@ -12,6 +12,7 @@ import com.bakalis.wfstack.generate.BuildLayout;
 import com.bakalis.wfstack.inspect.EarInspector;
 import com.bakalis.wfstack.inspect.EarReport;
 import com.bakalis.wfstack.plan.ContainerPlan;
+import com.bakalis.wfstack.plan.ContainerPlan.FilePlan;
 import com.bakalis.wfstack.plan.Planner;
 import com.bakalis.wfstack.plan.StackPlan;
 import com.bakalis.wfstack.resolve.LockFile;
@@ -56,7 +57,7 @@ final class Pipeline {
     Map<String, EarReport> reports = new HashMap<>();
     resolved
         .services()
-        .forEach((name, artifact) -> reports.put(name, inspector.inspect(name, artifact.file())));
+        .forEach((name, artifact) -> reports.put(name, inspect(loaded, name, artifact)));
     stopOnErrors(checker.checkEars(loaded, reports, platform, true));
 
     var images =
@@ -89,14 +90,19 @@ final class Pipeline {
     for (ContainerPlan container : running.containers()) {
       for (var other : container.services()) {
         if (Files.isRegularFile(other.file())) {
-          reports.put(other.name(), inspector.inspect(other.name(), other.file()));
+          reports.put(other.name(), inspector.inspect(other.name(), other.file(), other.earName()));
         }
       }
     }
-    EarReport report = inspector.inspect(service, artifact.file());
+    EarReport report = inspect(loaded, service, artifact);
     reports.put(service, report);
     stopOnErrors(checker.checkEars(loaded, reports, docker.hostPlatform(), true));
     return report;
+  }
+
+  private EarReport inspect(LoadedConfig loaded, String service, ResolvedArtifact artifact) {
+    String deployedAs = loaded.config().service(service).deployedAs(artifact.fileName());
+    return inspector.inspect(service, artifact.file(), deployedAs);
   }
 
   private List<Finding> checkDrivers(StackPlan plan) {
@@ -108,8 +114,23 @@ final class Pipeline {
             CompatibilityChecker.checkDriver(
                 driver.name(), driver.jarName(), bytecode, container.java()));
       }
+      for (var module : container.modules()) {
+        module
+            .jars()
+            .forEach(jar -> checkLibrary(findings, "module " + module.name(), jar, container));
+      }
+      for (var adapter : container.adapters()) {
+        checkLibrary(findings, "resource adapter " + adapter.name(), adapter.rar(), container);
+      }
     }
     return findings;
+  }
+
+  private void checkLibrary(
+      List<Finding> findings, String what, FilePlan file, ContainerPlan container) {
+    var bytecode = inspector.inspect(what, file.file()).highestBytecode();
+    findings.addAll(
+        CompatibilityChecker.checkLibrary(what, file.name(), bytecode, container.java(), ""));
   }
 
   /** The checks that work without downloading: EARs that are not on this machine are skipped. */
@@ -120,7 +141,7 @@ final class Pipeline {
     for (Service service : loaded.config().services()) {
       try {
         var artifact = resolver.resolveService(service.name(), null);
-        reports.put(service.name(), inspector.inspect(service.name(), artifact.file()));
+        reports.put(service.name(), inspect(loaded, service.name(), artifact));
       } catch (WfstackException e) {
         root.console().verbose(service.name() + " was not checked: " + e.getMessage());
       }

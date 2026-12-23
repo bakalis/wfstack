@@ -25,6 +25,7 @@ final class ResolveCommand implements Callable<Integer> {
     List<List<List<String>>> rows = new ArrayList<>();
     stack.services().forEach((name, artifact) -> rows.add(row(name, artifact)));
     stack.drivers().forEach((name, artifact) -> rows.add(row("driver " + name, artifact)));
+    stack.libraries().forEach((name, artifact) -> rows.add(row(name, artifact)));
     console.table(List.of("NAME", "VERSION", "SOURCE", "FILE"), rows);
     console.println("");
     console.println("Local repository: " + resolver.localRepository());
@@ -35,7 +36,7 @@ final class ResolveCommand implements Callable<Integer> {
   private static List<List<String>> row(String name, ResolvedArtifact artifact) {
     return List.of(
         List.of(name),
-        List.of(artifact.coordinates().version()),
+        artifact.coordinates() == null ? List.of() : List.of(artifact.coordinates().version()),
         List.of(artifact.source()),
         List.of(artifact.file().toString()));
   }

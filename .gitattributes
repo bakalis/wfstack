@@ -1,0 +1,4 @@
+# LF on every OS: these files end up in Linux containers, and tests compare them byte by byte.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf

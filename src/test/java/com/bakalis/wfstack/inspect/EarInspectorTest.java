@@ -578,4 +578,100 @@ class EarInspectorTest {
         .isInstanceOf(WfstackException.class)
         .hasMessageContaining("bad.ear");
   }
+
+  // --- WAR files, resource adapters, names built at runtime ---
+
+  @Test
+  void readsAWarThatIsDeployedByItself() {
+    var war =
+        archive()
+            .file("WEB-INF/classes/a/A.class", javaClass(8, "a/A", field("javax/servlet/Filter")))
+            .nested("WEB-INF/lib/x.jar", archive().file("b/B.class", javaClass(11, "b/B")))
+            .file(
+                "META-INF/MANIFEST.MF",
+                "Manifest-Version: 1.0\nDependencies: a.b export, c.d:2, e.f optional\n")
+            .writeTo(folder.resolve("shop-1.0.war"));
+
+    var report = new EarInspector().inspect("shop", war, "shop.war");
+
+    assertThat(report.file()).isEqualTo("shop.war");
+    assertThat(report.contextRoots())
+        .containsExactly(new EarReport.ContextRoot("/shop", "shop.war"));
+    assertThat(report.applicationNamespace().namespace()).isEqualTo(EarReport.Namespace.JAVAX);
+    assertThat(report.highestBytecode().location()).isEqualTo("WEB-INF/lib/x.jar!/b/B.class");
+    assertThat(report.moduleDependencies())
+        .extracting(EarReport.Reference::name)
+        .containsExactly("a.b", "c.d:2");
+    assertThat(new EarInspector().inspect("shop", war, "ROOT.war").contextRoots().getFirst().path())
+        .isEqualTo("/");
+  }
+
+  @Test
+  void leavesOutModulesThatAreOptionalOrDefinedInTheEar() {
+    var ear =
+        archive()
+            .file(
+                "META-INF/jboss-deployment-structure.xml",
+                """
+                <jboss-deployment-structure><deployment><dependencies>
+                  <module name="a.b" slot="3"/><module name="c.d" slot="main"/>
+                  <module name="e.f" optional="true"/><module name="deployment.own"/>
+                </dependencies></deployment><module name="deployment.own"/></jboss-deployment-structure>
+                """)
+            .writeTo(folder.resolve("x.ear"));
+    assertThat(new EarInspector().inspect(ear).moduleDependencies())
+        .extracting(EarReport.Reference::name)
+        .containsExactly("a.b:3", "c.d");
+  }
+
+  @Test
+  void findsTheResourceAdapterOfABean() {
+    var annotated =
+        messageDriven("javax", "destination", "A.IN")
+            .andThen(annotation("org/jboss/ejb3/annotation/ResourceAdapter", "value", "mq.rar"));
+    var jar =
+        archive()
+            .file("a/A.class", javaClass(8, "a/A", annotated))
+            .file("a/B.class", javaClass(8, "a/B", messageDriven("javax", "destination", "B.IN")))
+            .file(
+                "META-INF/jboss-ejb3.xml",
+                """
+                <ejb-jar><assembly-descriptor><mdb><ejb-name>B</ejb-name>
+                <resource-adapter-name>other.rar</resource-adapter-name></mdb></assembly-descriptor></ejb-jar>
+                """);
+    var ear = archive().nested("beans.jar", jar).writeTo(folder.resolve("x.ear"));
+
+    var report = new EarInspector().inspect(ear);
+
+    assertThat(report.jmsConsumed())
+        .extracting(EarReport.JmsDestination::name, EarReport.JmsDestination::resourceAdapter)
+        .containsExactly(tuple("A.IN", "mq.rar"), tuple("B.IN", "other.rar"));
+    assertThat(report.resourceAdapters())
+        .extracting(EarReport.Reference::name)
+        .containsExactly("mq.rar", "other.rar");
+  }
+
+  @Test
+  void tellsNamesThatAreBuiltAtRuntime() {
+    var library =
+        archive()
+            .file("a/A.class", javaClass(8, "a/A", stringConstant("java:/jdbc/")))
+            .file(
+                "a/B.class",
+                javaClass(11, "a/B", stringConstant("java:jboss/datasources/\u0001DS")))
+            .file("a/C.class", javaClass(8, "a/C", stringConstant("java:/mail/Default")))
+            .file("a/D.class", javaClass(8, "a/D", stringConstant("java:/")))
+            .file("a/E.class", javaClass(8, "a/E", stringConstant("java:comp/env/")))
+            .file("a/F.class", javaClass(8, "a/F", stringConstant("java:/TransactionManager")));
+    var ear = archive().nested("lib/x.jar", library).writeTo(folder.resolve("x.ear"));
+
+    var report = new EarInspector().inspect(ear);
+
+    assertThat(report.computedLookups())
+        .extracting(EarReport.Reference::name)
+        .containsExactly("java:/jdbc/", "java:jboss/datasources/{}DS");
+    assertThat(report.possibleLookups())
+        .extracting(EarReport.Reference::name)
+        .containsExactly("java:/mail/Default");
+  }
 }

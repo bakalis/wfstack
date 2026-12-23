@@ -24,12 +24,16 @@ import java.util.TreeSet;
 
 /** Accumulates findings across all archives of one EAR. Output is sorted, so reports are stable. */
 final class ReportBuilder {
-  private record Destination(String name, DestinationType type) {}
+  /** The adapter is null for all but some message-driven beans. */
+  private record Destination(String name, DestinationType type, String adapter) {}
 
   private record Bundled(ResourceKind kind, String name) {}
 
   private static final Comparator<Destination> BY_NAME =
-      Comparator.comparing(Destination::name).thenComparing(Destination::type);
+      Comparator.comparing(Destination::name)
+          .thenComparing(Destination::type)
+          .thenComparing(
+              Destination::adapter, Comparator.nullsFirst(Comparator.<String>naturalOrder()));
 
   private Bytecode bytecode;
   private final String[] applicationExamples = new String[2];
@@ -47,6 +51,9 @@ final class ReportBuilder {
   private final Map<String, Set<String>> remoteEjbs = new TreeMap<>();
   private final Map<String, Set<String>> securityDomains = new TreeMap<>();
   private final Map<String, Set<String>> modules = new TreeMap<>();
+  private final Map<String, Set<String>> resourceAdapters = new TreeMap<>();
+  private final Map<String, Set<String>> computedLookups = new TreeMap<>();
+  private final Map<String, Set<String>> possibleLookups = new TreeMap<>();
   private final List<NativeLibrary> nativeLibraries = new ArrayList<>();
   private final Set<String> warnings = new TreeSet<>();
 
@@ -99,15 +106,17 @@ final class ReportBuilder {
     if (root == null) {
       root = path.substring(path.lastIndexOf('/') + 1).replaceFirst("(?i)\\.war$", "");
     }
+    // WildFly serves ROOT.war at the top.
+    root = root.equals("ROOT") ? "/" : root;
     contextRoots.add(new ContextRoot(root.startsWith("/") ? root : "/" + root, path));
   }
 
-  void consumed(String name, DestinationType type, String location) {
-    add(consumed, new Destination(name, type), location);
+  void consumed(String name, DestinationType type, String adapter, String location) {
+    add(consumed, new Destination(name, type, adapter), location);
   }
 
   void produced(String name, DestinationType type, String location) {
-    add(produced, new Destination(name, type), location);
+    add(produced, new Destination(name, type, null), location);
   }
 
   void possibleDestination(String name, String location) {
@@ -115,7 +124,7 @@ final class ReportBuilder {
         name.contains("/queue/")
             ? DestinationType.QUEUE
             : name.contains("/topic/") ? DestinationType.TOPIC : DestinationType.UNKNOWN;
-    add(possible, new Destination(name, type), location);
+    add(possible, new Destination(name, type, null), location);
   }
 
   void bundled(ResourceKind kind, String name, String location) {
@@ -138,6 +147,18 @@ final class ReportBuilder {
     add(modules, name, location);
   }
 
+  void resourceAdapter(String name, String location) {
+    add(resourceAdapters, name, location);
+  }
+
+  void computedLookup(String name, String location) {
+    add(computedLookups, name, location);
+  }
+
+  void possibleLookup(String name, String location) {
+    add(possibleLookups, name, location);
+  }
+
   void nativeLibrary(String location, String architecture) {
     nativeLibraries.add(new NativeLibrary(location, architecture));
   }
@@ -155,6 +176,9 @@ final class ReportBuilder {
     consumed.keySet().forEach(destination -> declared.add(destination.name()));
     produced.keySet().forEach(destination -> declared.add(destination.name()));
     possible.keySet().removeIf(destination -> declared.contains(destination.name()));
+    possibleLookups.keySet().removeAll(declared);
+    possibleLookups.keySet().removeAll(datasources.keySet());
+    bundled.keySet().forEach(resource -> possibleLookups.remove(resource.name()));
 
     List<JmsDestination> producedList = new ArrayList<>(destinations(produced, Certainty.DECLARED));
     producedList.addAll(destinations(possible, Certainty.POSSIBLE));
@@ -178,6 +202,9 @@ final class ReportBuilder {
         references(remoteEjbs),
         references(securityDomains),
         references(modules),
+        references(resourceAdapters),
+        references(computedLookups),
+        references(possibleLookups),
         List.copyOf(nativeLibraries),
         NativeLibraries.needsAmd64(nativeLibraries),
         List.copyOf(warnings));
@@ -198,7 +225,11 @@ final class ReportBuilder {
     return source.entrySet().stream()
         .map(e ->
             new JmsDestination(
-                e.getKey().name(), e.getKey().type(), certainty, List.copyOf(e.getValue())))
+                e.getKey().name(),
+                e.getKey().type(),
+                certainty,
+                e.getKey().adapter(),
+                List.copyOf(e.getValue())))
         .toList();
   }
 

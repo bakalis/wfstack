@@ -1,10 +1,13 @@
 package com.bakalis.wfstack.resolve;
 
+import com.bakalis.wfstack.config.HostPath;
 import com.bakalis.wfstack.config.LoadedConfig;
 import com.bakalis.wfstack.config.StackConfig;
 import com.bakalis.wfstack.config.StackConfig.Service;
 import com.bakalis.wfstack.util.Console;
+import com.bakalis.wfstack.util.Hashing;
 import com.bakalis.wfstack.util.WfstackException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -24,6 +27,7 @@ public final class StackResolver {
   private static final String CENTRAL = "https://repo1.maven.org/maven2/";
 
   private final StackConfig config;
+  private final Path configFile;
   private final Path localRepository;
   private final ArtifactResolver resolver;
 
@@ -35,9 +39,10 @@ public final class StackResolver {
       Map<String, String> shell,
       Console console) {
     config = loaded.config();
+    configFile = loaded.file();
     var environment = loaded.environment();
     var settings = new SettingsReader(userHome, shell);
-    String configured = environment.expand(config.localRepository());
+    String configured = config.localRepository();
     if (configured.equals("auto")) {
       localRepository = settings.localRepository();
     } else if (configured.equals("~") || configured.startsWith("~/")) {
@@ -73,8 +78,11 @@ public final class StackResolver {
             .findFirst()
             .orElseThrow(
                 () -> new WfstackException("No service named '" + name + "' in the config"));
-    return resolver.resolve(
-        Coordinates.ear(service.artifact(), service.version()), locked(lock, name));
+    return resolver.resolve(coordinates(service), locked(lock, name));
+  }
+
+  private static Coordinates coordinates(Service service) {
+    return Coordinates.of(service.artifact(), service.type().extension(), service.version());
   }
 
   /** The WildFly server itself, as a tar.gz file. */
@@ -108,10 +116,7 @@ public final class StackResolver {
           failures,
           services,
           service.name(),
-          () ->
-              resolver.resolve(
-                  Coordinates.ear(service.artifact(), service.version()),
-                  locked(lock, service.name())));
+          () -> resolver.resolve(coordinates(service), locked(lock, service.name())));
     }
     usedDrivers()
         .forEach((key, gav) ->
@@ -121,11 +126,56 @@ public final class StackResolver {
                 key,
                 () ->
                     resolver.resolve(
-                        Coordinates.jar(gav), locked(lock, LockFile.DRIVER_PREFIX + key))));
+                        Coordinates.pinned(gav, "jar"),
+                        locked(lock, LockFile.DRIVER_PREFIX + key))));
+    var libraries = new TreeMap<String, ResolvedArtifact>();
+    config.services().stream()
+        .map(Service::runtime)
+        .distinct()
+        .forEach(runtime -> {
+          for (var module : config.modulesOf(runtime)) {
+            module.jars().forEach(jar -> library(failures, libraries, "jar", jar, lock));
+          }
+          for (var adapter : config.resourceAdaptersOf(runtime)) {
+            library(failures, libraries, "rar", adapter.artifact(), lock);
+          }
+        });
     if (!failures.isEmpty()) {
       throw new WfstackException(String.join("\n", failures));
     }
-    return new ResolvedStack(config, services, drivers);
+    return new ResolvedStack(config, services, drivers, libraries);
+  }
+
+  /** Runtimes may share a library, which is then resolved once. */
+  private void library(
+      List<String> failures,
+      SortedMap<String, ResolvedArtifact> libraries,
+      String extension,
+      String source,
+      LockFile lock) {
+    String key = ResolvedStack.libraryKey(extension, source);
+    if (libraries.containsKey(key) || failures.stream().anyMatch(f -> f.startsWith(key + ": "))) {
+      return;
+    }
+    attempt(
+        failures,
+        libraries,
+        key,
+        () ->
+            HostPath.isPath(source)
+                ? file(HostPath.resolve(source, configFile), locked(lock, key))
+                : resolver.resolve(Coordinates.pinned(source, extension), locked(lock, key)));
+  }
+
+  private static ResolvedArtifact file(Path path, LockFile.Entry locked) {
+    if (!Files.isRegularFile(path)) {
+      throw new WfstackException("there is no file " + path);
+    }
+    String sha256 = Hashing.sha256(path);
+    if (locked != null && !locked.sha256().equals(sha256)) {
+      throw new WfstackException(path + " differs from the lock file");
+    }
+    return new ResolvedArtifact(null, null, path, ResolvedArtifact.FILE, sha256);
   }
 
   public static LockFile lock(ResolvedStack stack) {

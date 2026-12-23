@@ -44,6 +44,18 @@ final class StatusTable {
       }
     }
     console.table(HEADERS, rows);
+    for (ContainerStatus container : status.containers()) {
+      container
+          .adapters()
+          .forEach(adapter ->
+              console.println(
+                  "Resource adapter "
+                      + adapter.service()
+                      + " in "
+                      + container.name()
+                      + ": "
+                      + adapter.status()));
+    }
     for (int i = 0; i < plan.components().size(); i++) {
       var component = plan.components().get(i);
       console.println(

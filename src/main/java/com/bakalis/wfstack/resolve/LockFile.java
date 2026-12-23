@@ -13,20 +13,35 @@ import java.time.temporal.ChronoUnit;
 import java.util.SortedMap;
 import java.util.TreeMap;
 
-/** What was resolved, for a later run to repeat exactly. Drivers have keys like "driver:oracle". */
+/**
+ * What was resolved, for a later run to repeat exactly. Services have their name as the key; other
+ * keys have a colon, such as "driver:oracle" and "jar:com.acme:login:1.4".
+ */
 public record LockFile(String generatedAt, SortedMap<String, Entry> artifacts) {
   static final String DRIVER_PREFIX = "driver:";
   private static final int FORMAT_VERSION = 1;
   private static final ObjectMapper JSON = new ObjectMapper();
 
-  /** The requested version is null for "latest", and for drivers, where it is not recorded. */
+  /** The requested version is null for "latest", and is only recorded for services. */
   public record Entry(String coordinates, String requestedVersion, String source, String sha256) {}
 
   static LockFile of(ResolvedStack stack, Instant now) {
     var artifacts = new TreeMap<String, Entry>();
     stack.services().forEach((name, a) -> artifacts.put(name, entry(a, a.requestedVersion())));
     stack.drivers().forEach((name, a) -> artifacts.put(DRIVER_PREFIX + name, entry(a, null)));
+    stack
+        .libraries()
+        .forEach((key, a) -> {
+          var entry = a.coordinates() == null ? file(key, a) : entry(a, null);
+          artifacts.put(key, entry);
+        });
     return new LockFile(now.truncatedTo(ChronoUnit.SECONDS).toString(), artifacts);
+  }
+
+  /** A path from the config, as written there. */
+  private static Entry file(String key, ResolvedArtifact artifact) {
+    return new Entry(
+        key.substring(key.indexOf(':') + 1), null, artifact.source(), artifact.sha256());
   }
 
   private static Entry entry(ResolvedArtifact artifact, String requestedVersion) {
@@ -67,7 +82,7 @@ public record LockFile(String generatedAt, SortedMap<String, Entry> artifacts) {
     var list = root.putObject("artifacts");
     artifacts.forEach((name, entry) -> {
       var node = list.putObject(name).put("coordinates", entry.coordinates());
-      if (!name.startsWith(DRIVER_PREFIX)) {
+      if (!name.contains(":")) {
         node.put("requestedVersion", entry.requestedVersion());
       }
       node.put("source", entry.source()).put("sha256", entry.sha256());

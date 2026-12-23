@@ -68,6 +68,8 @@ class HealthCheckerTest {
                   Map.of(),
                   List.of(),
                   List.of(),
+                  null,
+                  null,
                   null)));
 
   private static final class FakeRunner implements ProcessRunner {

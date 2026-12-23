@@ -236,6 +236,20 @@ public final class BuildFolderWriter {
       writer.copy(driver.file(), target + "drivers/" + driver.jarName());
       identity.append(driver.jarName()).append(' ').append(driver.sha256()).append('\n');
     }
+    for (var module : container.modules()) {
+      String folder = target + "modules/" + module.folder() + "/";
+      String xml = renderer.render("container/module.xml", Map.of("m", module));
+      writer.write(folder + "module.xml", xml);
+      identity.append(xml).append('\n');
+      for (var jar : module.jars()) {
+        writer.copy(jar.file(), folder + jar.name());
+        identity.append(jar.name()).append(' ').append(jar.sha256()).append('\n');
+      }
+    }
+    for (var adapter : container.adapters()) {
+      writer.copy(adapter.rar().file(), target + "adapters/" + adapter.rar().name());
+      identity.append(adapter.rar().name()).append(' ').append(adapter.rar().sha256()).append('\n');
+    }
     writer.createFolder(target + "deployments");
     // With a debug port, the EARs are not part of the image.
     for (var service :

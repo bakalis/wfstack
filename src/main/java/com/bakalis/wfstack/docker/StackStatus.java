@@ -1,6 +1,7 @@
 package com.bakalis.wfstack.docker;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 /** What is running, as found by the checks. */
 public record StackStatus(List<ComponentStatus> components, List<ContainerStatus> containers) {
@@ -11,7 +12,8 @@ public record StackStatus(List<ComponentStatus> components, List<ContainerStatus
       String name,
       String state,
       List<DeploymentStatus> deployments,
-      List<DatasourceStatus> datasources) {
+      List<DatasourceStatus> datasources,
+      List<DeploymentStatus> adapters) {
     public boolean isRunning() {
       return state.equals("running");
     }
@@ -20,6 +22,7 @@ public record StackStatus(List<ComponentStatus> components, List<ContainerStatus
   /** The state is OK when the component runs and its ready command succeeds. */
   public record ComponentStatus(String name, String state) {}
 
+  /** Of a service, or of a resource adapter. */
   public record DeploymentStatus(String service, String status) {}
 
   /** The failure is null when the connection test passed. */
@@ -31,6 +34,8 @@ public record StackStatus(List<ComponentStatus> components, List<ContainerStatus
         && containers.stream()
             .allMatch(container ->
                 container.isRunning()
-                    && container.deployments().stream().allMatch(d -> d.status().equals(OK)));
+                    && Stream.concat(
+                            container.deployments().stream(), container.adapters().stream())
+                        .allMatch(d -> d.status().equals(OK)));
   }
 }

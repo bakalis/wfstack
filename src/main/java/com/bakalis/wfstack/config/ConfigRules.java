@@ -9,7 +9,6 @@ import com.bakalis.wfstack.plan.ComponentType;
 import com.bakalis.wfstack.util.Urls;
 import com.bakalis.wfstack.util.WfstackException;
 import com.fasterxml.jackson.core.JsonPointer;
-import com.fasterxml.jackson.databind.JsonNode;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -34,6 +33,9 @@ final class ConfigRules {
 
   private static final Pattern SECRET_NAME =
       Pattern.compile("(?i).*(PASS|PASSWORD|PASSWD|SECRET|TOKEN)");
+
+  /** The name becomes part of a path in the image and in module.xml. */
+  private static final Pattern SAFE_FILE_NAME = Pattern.compile("[A-Za-z0-9._+-]+");
 
   /** Mounting over these, or over a parent, would hide what wfstack puts there. */
   private static final List<Path> GENERATED =
@@ -62,7 +64,6 @@ final class ConfigRules {
   }
 
   List<Finding> check() {
-    environmentReferences(document.root(), JsonPointer.empty());
     nexus();
     if (config.managementConsole().enabled()) {
       secret("/managementConsole/user", config.managementConsole().user());
@@ -77,31 +78,14 @@ final class ConfigRules {
     }
     config.runtimes().forEach(this::runtime);
     config.components().forEach(this::component);
+    config.modules().forEach(this::module);
+    config.resourceAdapters().forEach(this::resourceAdapter);
     return List.copyOf(findings);
-  }
-
-  private void environmentReferences(JsonNode node, JsonPointer at) {
-    if (node.isObject()) {
-      node.properties()
-          .forEach(e -> environmentReferences(e.getValue(), at.appendProperty(e.getKey())));
-    } else if (node.isArray()) {
-      for (int i = 0; i < node.size(); i++) {
-        environmentReferences(node.get(i), at.appendIndex(i));
-      }
-    } else if (node.isTextual() && node.asText().contains("${env:")) {
-      var matcher = Environment.REFERENCE.matcher(node.asText());
-      while (matcher.find()) {
-        variable(at, matcher.group(1));
-      }
-      if (matcher.replaceAll("").contains("${env:")) {
-        error(at, "malformed reference; write it as ${env:NAME}");
-      }
-    }
   }
 
   private void variable(JsonPointer at, String name) {
     if (!environment.isSet(name)) {
-      error(at, "environment variable " + name + " is not set in the shell or in .env");
+      error(at, Environment.notSet(name));
     }
   }
 
@@ -128,12 +112,7 @@ final class ConfigRules {
 
   private void repository(String at, StackConfig.Repository repository, boolean credentials) {
     String where = document.root().at(at).isObject() ? at + "/url" : at;
-    String url;
-    try {
-      url = environment.expand(repository.url());
-    } catch (WfstackException e) {
-      return; // The unset variable is already reported.
-    }
+    String url = repository.url();
     String problem = Urls.repositoryProblem(url);
     if (problem != null) {
       error(where, problem);
@@ -158,6 +137,115 @@ final class ConfigRules {
       }
     }
     mounts(at, runtime.volumes(), GENERATED);
+    modulesOf(at, runtime);
+    adaptersOf(at, name, runtime);
+  }
+
+  private void modulesOf(String at, StackConfig.Runtime runtime) {
+    Set<String> names = new HashSet<>();
+    for (int i = 0; i < runtime.modules().size(); i++) {
+      String key = runtime.modules().get(i);
+      var module = config.modules().get(key);
+      if (module == null) {
+        error(at + "/modules/" + i, "no module named '" + key + "'");
+      } else if (!names.add(module.name())) {
+        error(at + "/modules/" + i, "another module of this runtime is also " + module.name());
+      }
+    }
+  }
+
+  private void adaptersOf(String at, String runtimeName, StackConfig.Runtime runtime) {
+    Map<String, String> jndiOwners = new HashMap<>();
+    for (Service service : config.services()) {
+      if (service.runtime().equals(runtimeName)) {
+        String owner = "service '" + service.name() + "'";
+        service.datasources().forEach(ds -> jndiOwners.put(ds.jndi(), owner));
+        Stream.concat(service.jms().queues().stream(), service.jms().topics().stream())
+            .flatMap(destination -> destination.jndi().stream())
+            .forEach(jndi -> jndiOwners.put(jndi, owner));
+      }
+    }
+    Set<String> files = new HashSet<>();
+    boolean hasDefault = false;
+    for (int i = 0; i < runtime.resourceAdapters().size(); i++) {
+      String key = runtime.resourceAdapters().get(i);
+      String where = at + "/resourceAdapters/" + i;
+      var adapter = config.resourceAdapters().get(key);
+      if (adapter == null) {
+        error(where, "no resource adapter named '" + key + "'");
+        continue;
+      }
+      if (!files.add(adapter.deployedAs())) {
+        error(where, "another adapter of this runtime is also " + adapter.deployedAs());
+      }
+      if (adapter.defaultForBeans() && hasDefault) {
+        error(where, "only one adapter of a runtime can have defaultForBeans: true");
+      }
+      hasDefault |= adapter.defaultForBeans();
+      adapter
+          .jndiNames()
+          .forEach(jndi -> {
+            String owner = jndiOwners.putIfAbsent(jndi, "resource adapter '" + key + "'");
+            if (owner != null) {
+              error(where, "'" + jndi + "' is already declared by " + owner);
+            }
+          });
+    }
+  }
+
+  private void module(String key, StackConfig.Module module) {
+    for (int i = 0; i < module.jars().size(); i++) {
+      file("/modules/" + key + "/jars/" + i, module.jars().get(i));
+    }
+  }
+
+  private void resourceAdapter(String key, StackConfig.ResourceAdapter adapter) {
+    String at = "/resourceAdapters/" + key;
+    file(at + "/artifact", adapter.artifact());
+    properties(at, adapter.properties());
+    Set<String> names = new HashSet<>();
+    for (int i = 0; i < adapter.connectionFactories().size(); i++) {
+      var factory = adapter.connectionFactories().get(i);
+      String where = at + "/connectionFactories/" + i;
+      if (!names.add(factory.name())) {
+        error(where + "/name", "'" + factory.name() + "' is used twice");
+      }
+      pool(where, factory.pool());
+      properties(where, factory.properties());
+    }
+    names.clear();
+    for (int i = 0; i < adapter.adminObjects().size(); i++) {
+      var object = adapter.adminObjects().get(i);
+      String where = at + "/adminObjects/" + i;
+      if (!names.add(object.name())) {
+        error(where + "/name", "'" + object.name() + "' is used twice");
+      }
+      properties(where, object.properties());
+    }
+  }
+
+  private void file(String at, String source) {
+    if (HostPath.isPath(source)) {
+      Path path = HostPath.resolve(source, file);
+      if (!Files.isRegularFile(path)) {
+        error(at, "there is no file " + path + " on this computer");
+      } else if (!SAFE_FILE_NAME.matcher(path.getFileName().toString()).matches()) {
+        error(at, "the file name may only have letters, digits and . _ + -");
+      }
+    }
+  }
+
+  private void properties(String at, Map<String, String> properties) {
+    properties.forEach((name, value) -> literalSecret(at + "/properties/" + name, name, value));
+  }
+
+  private void literalSecret(String at, String name, String value) {
+    if (SECRET_NAME.matcher(name).matches() && Environment.namesIn(value).isEmpty()) {
+      add(
+          Level.WARNING,
+          JsonPointer.compile(at),
+          "looks like a secret written as a literal value; use ${env:NAME}");
+    }
   }
 
   private void component(String name, StackConfig.Component component) {
@@ -228,18 +316,13 @@ final class ConfigRules {
         reserved(where, name);
       }
 
-      if (SECRET_NAME.matcher(name).matches() && Environment.namesIn(value).isEmpty()) {
-        add(
-            Level.WARNING,
-            JsonPointer.compile(where),
-            "looks like a secret written as a literal value; use ${env:NAME}");
-      }
+      literalSecret(where, name, value);
       for (String runtime : runtimes) {
         if (!value.equals("${env:" + name + "}")
             && config.variablesReadBy(runtime).contains(name)) {
           error(
               where,
-              "the datasources or cli lines of runtime '"
+              "the datasources, resource adapters or cli lines of runtime '"
                   + runtime
                   + "' use ${env:"
                   + name
@@ -258,6 +341,10 @@ final class ConfigRules {
       String at = "/services/" + i;
       if (!names.add(service.name())) {
         error(at + "/name", "service name '" + service.name() + "' is used twice");
+      }
+      String extension = "." + service.type().extension();
+      if (service.fileName() != null && !service.fileName().endsWith(extension)) {
+        error(at + "/fileName", "must end with " + extension + ", the type of the service");
       }
       if (!config.runtimes().containsKey(service.runtime())) {
         error(at + "/runtime", "no runtime named '" + service.runtime() + "'");
@@ -370,17 +457,29 @@ final class ConfigRules {
     } else if (datasource.xa() && driver.xaClass() == null) {
       error(at + "/xa", "driver '" + datasource.driver() + "' has no xaClass");
     }
-    var pool = datasource.pool();
-    if (pool.min() != null && pool.max() != null && pool.min() > pool.max()) {
-      error(at + "/pool", "min is greater than max");
-    }
+    pool(at, datasource.pool());
     secret(at + "/user", datasource.user());
     secret(at + "/password", datasource.password());
   }
 
+  private void pool(String at, StackConfig.Pool pool) {
+    if (pool.min() != null && pool.max() != null && pool.min() > pool.max()) {
+      error(at + "/pool", "min is greater than max");
+    }
+  }
+
   /** The value itself is never shown. */
   private void secret(String at, String value) {
-    if (value != null && !Environment.REFERENCE.matcher(value).matches()) {
+    if (value == null) {
+      return;
+    }
+    for (String name : environment.emptyIn(value)) {
+      add(
+          Level.WARNING,
+          JsonPointer.compile(at),
+          "environment variable " + name + " is empty, so the login will probably fail");
+    }
+    if (!Environment.isReference(value)) {
       String message =
           literalSecrets == Level.ERROR
               ? "is a literal value; write it as ${env:NAME}"

@@ -16,6 +16,9 @@ import org.apache.maven.artifact.versioning.ComparableVersion;
 
 /** Finds one artifact: local repository first, then the cache, then Nexus. */
 final class ArtifactResolver {
+  /** With this many versions without a file, the artifact or its type is probably wrong. */
+  private static final int MAX_SKIPPED = 10;
+
   private final Path localRepository;
   private final ArtifactCache cache;
   private final NexusClient nexus;
@@ -40,12 +43,11 @@ final class ArtifactResolver {
 
   /** The locked entry is null unless exactly the lock file's artifact is wanted. */
   ResolvedArtifact resolve(Coordinates requested, LockFile.Entry locked) {
-    Coordinates artifact = requested;
-    if (locked != null) {
-      artifact = requested.withVersion(lockedVersion(requested, locked));
-    } else if (requested.version() == null) {
-      artifact = requested.withVersion(latestRelease(requested));
+    if (locked == null && requested.version() == null) {
+      return latestRelease(requested);
     }
+    Coordinates artifact =
+        locked == null ? requested : requested.withVersion(lockedVersion(requested, locked));
     ResolvedArtifact found = locate(artifact, requested.version());
     if (locked != null && !found.sha256().equals(locked.sha256())) {
       throw new WfstackException(
@@ -79,18 +81,31 @@ final class ArtifactResolver {
   }
 
   private ResolvedArtifact locate(Coordinates artifact, String requestedVersion) {
+    List<String> tried = new ArrayList<>();
+    return find(artifact, requestedVersion, tried)
+        .orElseThrow(() ->
+            new WfstackException(
+                artifact + " was not found. Tried:\n  " + String.join("\n  ", tried)));
+  }
+
+  /** Empty when no repository has the file; the places are then added to the list. */
+  private Optional<ResolvedArtifact> find(
+      Coordinates artifact, String requestedVersion, List<String> tried) {
     Path local = localRepository.resolve(artifact.versionFolder()).resolve(artifact.fileName());
     if (Files.isRegularFile(local)) {
-      return new ResolvedArtifact(
-          artifact, requestedVersion, local, ResolvedArtifact.LOCAL, Hashing.sha256(local));
+      return Optional.of(
+          new ResolvedArtifact(
+              artifact, requestedVersion, local, ResolvedArtifact.LOCAL, Hashing.sha256(local)));
     }
-    ArtifactCache.Entry entry = offline ? fromCache(artifact) : fromNexus(artifact);
-    return new ResolvedArtifact(
-        artifact,
-        requestedVersion,
-        entry.file(),
-        ResolvedArtifact.NEXUS + entry.origin().repository(),
-        entry.origin().sha256());
+    tried.add(local.toString());
+    var found = offline ? Optional.of(fromCache(artifact)) : fromNexus(artifact, tried);
+    return found.map(entry ->
+        new ResolvedArtifact(
+            artifact,
+            requestedVersion,
+            entry.file(),
+            ResolvedArtifact.NEXUS + entry.origin().repository(),
+            entry.origin().sha256()));
   }
 
   private ArtifactCache.Entry fromCache(Coordinates artifact) {
@@ -103,17 +118,14 @@ final class ArtifactResolver {
             artifact + " is not in the local repository or the cache, and --offline is set"));
   }
 
-  private ArtifactCache.Entry fromNexus(Coordinates artifact) {
+  private Optional<ArtifactCache.Entry> fromNexus(Coordinates artifact, List<String> tried) {
     if (!artifact.isSnapshot()) {
       var cached = cache.find(artifact, artifact.fileName());
       // A repository that was removed from the config must not keep supplying artifacts.
       if (cached.isPresent() && nexus.repositories().contains(cached.get().origin().repository())) {
-        return cached.get();
+        return cached;
       }
     }
-    List<String> tried = new ArrayList<>();
-    tried.add(
-        localRepository.resolve(artifact.versionFolder()).resolve(artifact.fileName()).toString());
     for (String repository : nexus.repositories()) {
       String fileName =
           artifact.isSnapshot() ? snapshotFileName(repository, artifact) : artifact.fileName();
@@ -122,17 +134,16 @@ final class ArtifactResolver {
         if (!fileName.equals(artifact.fileName())
             && cached.isPresent()
             && cached.get().origin().repository().equals(repository)) {
-          return cached.get();
+          return cached;
         }
       }
       var downloaded = download(repository, artifact, fileName);
       if (downloaded.isPresent()) {
-        return downloaded.get();
+        return downloaded;
       }
       tried.add(repository + artifact.versionFolder() + "/" + fileName);
     }
-    throw new WfstackException(
-        artifact + " was not found. Tried:\n  " + String.join("\n  ", tried));
+    return Optional.empty();
   }
 
   private String snapshotFileName(String repository, Coordinates artifact) {
@@ -226,7 +237,8 @@ final class ArtifactResolver {
     }
   }
 
-  private String latestRelease(Coordinates artifact) {
+  /** The highest release that has a file: metadata may list versions without one. */
+  private ResolvedArtifact latestRelease(Coordinates artifact) {
     if (offline) {
       throw new WfstackException(
           artifact + " has no version, so the latest must come from Nexus, but --offline is set");
@@ -254,7 +266,24 @@ final class ArtifactResolver {
       throw new WfstackException(
           "No release of " + artifact + " in " + String.join(", ", nexus.repositories()));
     }
-    String latest = candidates.last().toString();
+    List<String> skipped = new ArrayList<>();
+    Optional<ResolvedArtifact> found = Optional.empty();
+    while (found.isEmpty() && !candidates.isEmpty() && skipped.size() < MAX_SKIPPED) {
+      String version = candidates.pollLast().toString();
+      found = find(artifact.withVersion(version), null, new ArrayList<>());
+      if (found.isEmpty()) {
+        skipped.add(version);
+      }
+    }
+    String missing = "no ." + artifact.extension() + " file for " + String.join(", ", skipped);
+    if (found.isEmpty()) {
+      throw new WfstackException(
+          artifact + ": " + missing + ", the highest releases; set a version, or check the type");
+    }
+    String latest = found.get().coordinates().version();
+    if (!skipped.isEmpty()) {
+      console.warn(artifact + ": using " + latest + ", because there is " + missing);
+    }
     releaseFields.remove(latest);
     if (!releaseFields.isEmpty()) {
       console.note(
@@ -265,6 +294,6 @@ final class ArtifactResolver {
               + String.join(", ", releaseFields)
               + " as <release>");
     }
-    return latest;
+    return found.get();
   }
 }

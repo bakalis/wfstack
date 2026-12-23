@@ -38,10 +38,9 @@ final class ClassScanner {
   private static final Pattern RELEVANT_ANNOTATION =
       Pattern.compile(
           "L.*/(?:Resources?|MessageDriven|DataSourceDefinitions?|JMSDestinationDefinitions?"
-              + "|SecurityDomain);");
+              + "|SecurityDomain|ResourceAdapter);");
 
-  private static final Set<String> JNDI_PREFIXES =
-      Set.of("java:/jms/", "java:jboss/exported/jms/", "ejb:");
+  private static final Set<String> JNDI_PREFIXES = Set.of("java:", "ejb:");
 
   /** Class-file major version, or -1 when the bytes are not a class file. */
   static int majorVersion(byte[] bytes) {
@@ -103,7 +102,8 @@ final class ClassScanner {
         annotations.messageDriven,
         annotations.datasourceDefinitions,
         annotations.jmsDefinitions,
-        annotations.securityDomains);
+        annotations.securityDomains,
+        annotations.resourceAdapter);
   }
 
   private static String utf8(ClassReader reader, byte[] bytes, int index) {
@@ -123,6 +123,7 @@ final class ClassScanner {
     final List<String> jmsDefinitions = new ArrayList<>();
     final List<String> securityDomains = new ArrayList<>();
     MessageDriven messageDriven;
+    String resourceAdapter;
     private String className;
 
     AnnotationCollector() {
@@ -156,6 +157,9 @@ final class ClassScanner {
       }
       if (isEe(descriptor, "jms/JMSDestinationDefinitions")) {
         return new Values(v -> v.nested.forEach(n -> addName(n, jmsDefinitions)));
+      }
+      if (descriptor.equals("Lorg/jboss/ejb3/annotation/ResourceAdapter;")) {
+        return new Values(v -> resourceAdapter = v.simple.get("value"));
       }
       if (descriptor.endsWith("/SecurityDomain;")) {
         return new Values(v -> {

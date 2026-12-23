@@ -9,6 +9,10 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.jar.Manifest;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Findings of one archive. References and message-driven beans are held back until the whole
@@ -20,10 +24,15 @@ final class ArchiveFindings {
   private static final int FROM_STANDARD_XML = 1;
   private static final int FROM_JBOSS_XML = 2;
 
+  /** Names that a server provides; the others belong to the application or to WildFly itself. */
+  private static final Pattern SERVER_NAME =
+      Pattern.compile("java:(?:/|jboss/)(?!jaas/|.*(?:Transaction|DefaultJMS|ee/)).*");
+
   private final Archive archive;
   private final ReportBuilder report;
   private final Map<String, Ref> refs = new LinkedHashMap<>();
   private final Map<String, Mdb> mdbs = new LinkedHashMap<>();
+  private final Map<String, String> beanAdapters = new HashMap<>();
   private String jbossWebContextRoot;
 
   ArchiveFindings(Archive archive, ReportBuilder report) {
@@ -35,7 +44,7 @@ final class ArchiveFindings {
     report.namespaces(archive.isLibrary(), facts, location);
     for (String constant : facts.jndiConstants()) {
       if (!constant.startsWith("ejb:")) {
-        report.possibleDestination(constant, location);
+        jndiConstant(constant, location);
       } else if (!archive.isLibrary() || constant.contains("/")) {
         // A bare "ejb:" in a library is most likely the EJB client itself.
         report.remoteEjb(constant, location);
@@ -51,12 +60,58 @@ final class ArchiveFindings {
           .properties
           .get(FROM_ANNOTATION)
           .putAll(facts.messageDriven().properties());
+      if (facts.resourceAdapter() != null) {
+        beanAdapters.putIfAbsent(facts.messageDriven().ejbName(), facts.resourceAdapter());
+      }
     }
     facts
         .datasourceDefinitions()
         .forEach(name -> report.bundled(ResourceKind.DATASOURCE, name, location));
     facts.jmsDefinitions().forEach(name -> report.bundled(ResourceKind.JMS, name, location));
     facts.securityDomains().forEach(name -> report.securityDomain(name, location));
+  }
+
+  private void jndiConstant(String name, String location) {
+    boolean root = name.equals("java:/") || name.equals("java:jboss/");
+    if (!SERVER_NAME.matcher(name).matches() || root && archive.isLibrary()) {
+      return;
+    }
+    if (name.startsWith("java:/jms/") || name.startsWith("java:jboss/exported/jms/")) {
+      report.possibleDestination(name, location);
+    } else if (!name.endsWith("/") && !name.contains("{}")) {
+      report.possibleLookup(name, location);
+    }
+    if (name.endsWith("/") || name.contains("{}")) {
+      report.computedLookup(name, location);
+    }
+  }
+
+  /** Modules that the "Dependencies" of a manifest name, as WildFly reads them. */
+  void manifest(Manifest manifest, String location) {
+    String dependencies = manifest.getMainAttributes().getValue("Dependencies");
+    if (dependencies != null) {
+      for (String dependency : dependencies.split(",")) {
+        List<String> words = List.of(dependency.strip().split("\\s+"));
+        if (!words.getFirst().isEmpty() && !words.contains("optional")) {
+          report.module(words.getFirst().replaceFirst(":main$", ""), location);
+        }
+      }
+    }
+  }
+
+  private void deploymentStructure(XmlNode root, String location) {
+    Set<String> definedHere =
+        root.children("module").map(m -> m.attributes().get("name")).collect(Collectors.toSet());
+    root.all("dependencies").stream()
+        .flatMap(dependencies -> dependencies.children("module"))
+        .map(XmlNode::attributes)
+        .filter(module -> module.get("name") != null)
+        .filter(module -> !definedHere.contains(module.get("name")))
+        .filter(module -> !"true".equals(module.get("optional")))
+        .forEach(module -> {
+          String slot = module.getOrDefault("slot", "main");
+          report.module(module.get("name") + (slot.equals("main") ? "" : ":" + slot), location);
+        });
   }
 
   void descriptor(String fileName, XmlNode root, String location) {
@@ -89,12 +144,7 @@ final class ArchiveFindings {
               .forEach(name -> report.datasource(name, location));
         }
       }
-      case "jboss-deployment-structure.xml" ->
-          root.all("dependencies").stream()
-              .flatMap(dependencies -> dependencies.children("module"))
-              .map(module -> module.attributes().get("name"))
-              .filter(name -> name != null)
-              .forEach(name -> report.module(name, location));
+      case "jboss-deployment-structure.xml" -> deploymentStructure(root, location);
       case "jboss-ejb-client.xml" -> report.remoteEjb(fileName, location);
       default -> {}
     }
@@ -118,6 +168,14 @@ final class ArchiveFindings {
   private void jbossDescriptor(XmlNode root, String location) {
     references(root, location, FROM_JBOSS_XML);
     messageDrivenBeans(root, location, FROM_JBOSS_XML);
+    for (XmlNode binding : root.all("mdb")) {
+      String adapter = binding.childText("resource-adapter-name");
+      if (adapter != null) {
+        // The descriptor wins over the annotation.
+        beanAdapters.put(binding.childText("ejb-name"), adapter);
+        report.resourceAdapter(adapter, location);
+      }
+    }
     for (XmlNode domain : root.all("security-domain")) {
       if (!domain.text().isEmpty()) {
         report.securityDomain(domain.text(), location);
@@ -208,7 +266,7 @@ final class ArchiveFindings {
   /** Called once every file of the archive has been read. */
   void finish() {
     if (archive.role() == Role.WAR) {
-      report.war(archive.path(), jbossWebContextRoot);
+      report.war(archive.fileName(), jbossWebContextRoot);
     }
     refs.forEach(this::finishRef);
     mdbs.forEach(this::finishMdb);
@@ -233,7 +291,7 @@ final class ArchiveFindings {
     }
     DestinationType type = destinationType(ref.type);
     if (ref.usage.startsWith("Consumes")) {
-      report.consumed(ref.lookup, type, ref.location);
+      report.consumed(ref.lookup, type, null, ref.location);
     }
     if (ref.usage.endsWith("Produces")) {
       report.produced(ref.lookup, type, ref.location);
@@ -243,6 +301,10 @@ final class ArchiveFindings {
   private void finishMdb(String name, Mdb mdb) {
     Map<String, String> merged = new HashMap<>();
     mdb.properties.forEach(merged::putAll);
+    String adapter = beanAdapters.getOrDefault(name, beanAdapters.get("*"));
+    if (adapter != null) {
+      report.resourceAdapter(adapter, mdb.location);
+    }
     String destination = merged.get("destinationLookup");
     if (destination == null) {
       destination = merged.getOrDefault("destination", merged.get("mappedName"));
@@ -252,7 +314,8 @@ final class ArchiveFindings {
       return;
     }
     DestinationType type = destinationType(merged.get("destinationType"));
-    report.consumed(destination, type == null ? DestinationType.UNKNOWN : type, mdb.location);
+    report.consumed(
+        destination, type == null ? DestinationType.UNKNOWN : type, adapter, mdb.location);
   }
 
   /** Null when the type is not a JMS destination. */

@@ -30,8 +30,12 @@ public final class CompatMatrix {
     }
   }
 
+  static int major(String wildflyVersion) {
+    return Integer.parseInt(wildflyVersion.substring(0, wildflyVersion.indexOf('.')));
+  }
+
   public Row row(String wildflyVersion) {
-    int major = Integer.parseInt(wildflyVersion.substring(0, wildflyVersion.indexOf('.')));
+    int major = major(wildflyVersion);
     return rows.stream()
         .filter(row -> row.from() <= major && major <= row.to())
         .findFirst()

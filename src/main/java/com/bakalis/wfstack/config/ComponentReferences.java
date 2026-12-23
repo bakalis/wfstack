@@ -24,25 +24,14 @@ final class ComponentReferences {
     this.problems = problems;
   }
 
-  JsonNode resolve(JsonNode node, JsonPointer at) {
-    if (node.isObject()) {
-      var object = JsonNodeFactory.instance.objectNode();
-      node.properties()
-          .forEach(
-              e -> object.set(e.getKey(), resolve(e.getValue(), at.appendProperty(e.getKey()))));
-      return object;
-    }
-    if (node.isArray()) {
-      var array = JsonNodeFactory.instance.arrayNode();
-      node.forEach(item -> array.add(resolve(item, at.appendIndex(array.size()))));
-      return array;
-    }
-    if (!node.isTextual() || !node.asText().contains(START)) {
-      return node;
-    }
+  JsonNode resolve(JsonNode root) {
+    return TextValues.replace(root, this::replace);
+  }
+
+  private JsonNode replace(JsonPointer at, String original) {
     String text =
         REFERENCE
-            .matcher(node.asText())
+            .matcher(original)
             .replaceAll(
                 match -> Matcher.quoteReplacement(value(at, match.group(1), match.group(2))));
     if (text.contains(START)) {

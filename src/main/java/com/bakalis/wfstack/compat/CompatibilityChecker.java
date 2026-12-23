@@ -2,9 +2,11 @@ package com.bakalis.wfstack.compat;
 
 import com.bakalis.wfstack.compat.Finding.Level;
 import com.bakalis.wfstack.config.LoadedConfig;
+import com.bakalis.wfstack.config.StackConfig;
 import com.bakalis.wfstack.config.StackConfig.Datasource;
 import com.bakalis.wfstack.config.StackConfig.Destination;
 import com.bakalis.wfstack.config.StackConfig.MessagingMode;
+import com.bakalis.wfstack.config.StackConfig.ResourceAdapter;
 import com.bakalis.wfstack.config.StackConfig.Runtime;
 import com.bakalis.wfstack.config.StackConfig.Service;
 import com.bakalis.wfstack.inspect.EarReport;
@@ -22,10 +24,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * The checks C1 to C13 of the design, except C5 and C6 (one JNDI or queue name with different
+ * The checks C1 to C14 of the design, except C5 and C6 (one JNDI or queue name with different
  * settings), which ConfigRules finds while loading the config.
  */
 public final class CompatibilityChecker {
@@ -38,10 +41,17 @@ public final class CompatibilityChecker {
 
   private static final double MEMORY_SHARE = 0.8;
 
+  /** How an application names another deployment as a module. */
+  private static final String DEPLOYMENT = "deployment.";
+
+  /** WildFly's adapter for its own broker, without .rar. */
+  private static final String EMBEDDED_ADAPTER = "activemq-ra";
+
   /** A service with its position in the config, and its report if the EAR is available. */
   private record Entry(int index, Service service, Runtime runtime, EarReport report) {}
 
   private final CompatMatrix matrix;
+  private final StockModules stockModules = new StockModules();
 
   public CompatibilityChecker(CompatMatrix matrix) {
     this.matrix = matrix;
@@ -90,8 +100,9 @@ public final class CompatibilityChecker {
   // --- what the EARs tell ---
 
   /**
-   * C2, C3, C4 and C7 to C10, for the services that have a report. The host platform is null when
-   * unknown. With strict, an EAR that cannot run on the platform is an error and not a warning.
+   * C2, C3, C4, C7 to C10 and C14, for the services that have a report. The host platform is null
+   * when unknown. With strict, an EAR that cannot run on the platform is an error and not a
+   * warning.
    */
   public List<Finding> checkEars(
       LoadedConfig loaded, Map<String, EarReport> reports, String hostPlatform, boolean strict) {
@@ -117,7 +128,22 @@ public final class CompatibilityChecker {
           loaded.config().services().stream()
               .filter(s -> s.runtime().equals(entry.service().runtime()))
               .toList();
-      lookups(findings, entry, neighbours, byRuntime.get(entry.service().runtime()), location);
+      List<ResourceAdapter> adapters = adapters(loaded, entry.service());
+      lookups(
+          findings,
+          entry,
+          neighbours,
+          byRuntime.get(entry.service().runtime()),
+          adapters,
+          location);
+      dependencies(
+          findings,
+          entry,
+          neighbours,
+          byRuntime.get(entry.service().runtime()),
+          loaded.config(),
+          location);
+      resourceAdapters(findings, entry, adapters, location);
       bundled(findings, entry, neighbours, location);
     }
     byRuntime.values().forEach(neighbours -> contextRoots(findings, neighbours, loaded));
@@ -217,8 +243,10 @@ public final class CompatibilityChecker {
       Entry entry,
       List<Service> services,
       List<Entry> neighbours,
+      List<ResourceAdapter> adapters,
       String location) {
     Set<String> available = new HashSet<>(PREDEFINED);
+    adapters.stream().flatMap(ResourceAdapter::jndiNames).forEach(n -> available.add(key(n)));
     services.forEach(service -> available.addAll(declaredNames(service)));
     for (Entry neighbour : neighbours) {
       neighbour.report().bundledResources().forEach(r -> available.add(key(r.name())));
@@ -227,7 +255,9 @@ public final class CompatibilityChecker {
     Stream<String> wanted =
         Stream.concat(
             report.datasourceLookups().stream().map(EarReport.Reference::name),
-            Stream.concat(report.jmsConsumed().stream(), report.jmsProduced().stream())
+            Stream.concat(
+                    report.jmsConsumed().stream().filter(d -> !isExternal(d, adapters)),
+                    report.jmsProduced().stream())
                 // A string constant is too weak a sign for a warning.
                 .filter(d -> d.certainty() == Certainty.DECLARED)
                 .map(JmsDestination::name));
@@ -246,6 +276,111 @@ public final class CompatibilityChecker {
                         + ", which is not declared for runtime "
                         + entry.service().runtime(),
                     location)));
+  }
+
+  private static List<ResourceAdapter> adapters(LoadedConfig loaded, Service service) {
+    return loaded.config().resourceAdaptersOf(service.runtime());
+  }
+
+  /** The name of the destination is then up to the broker, and need not be in JNDI. */
+  private static boolean isExternal(JmsDestination consumed, List<ResourceAdapter> adapters) {
+    return consumed.resourceAdapter() == null
+        ? adapters.stream().anyMatch(ResourceAdapter::defaultForBeans)
+        : !EMBEDDED_ADAPTER.equals(withoutRar(consumed.resourceAdapter()));
+  }
+
+  private static String withoutRar(String adapter) {
+    return adapter.replaceFirst("\\.rar$", "");
+  }
+
+  /** C14 for modules, RARs and other deployments. */
+  private void dependencies(
+      List<Finding> findings,
+      Entry entry,
+      List<Service> services,
+      List<Entry> neighbours,
+      StackConfig config,
+      String location) {
+    if (entry.runtime().image() != null) {
+      return; // Such an image is there to bring what wfstack does not know about.
+    }
+    String runtime = entry.service().runtime();
+    Set<String> modules = new HashSet<>();
+    config.modulesOf(runtime).forEach(m -> modules.add(m.name().replaceFirst(":main$", "")));
+    services.stream()
+        .flatMap(service -> service.datasources().stream())
+        .forEach(ds -> modules.add(config.drivers().get(ds.driver()).module()));
+    Set<String> rars = new HashSet<>();
+    config.resourceAdaptersOf(runtime).forEach(adapter -> rars.add(adapter.deployedAs()));
+    // Without its file, the name of a neighbour is not always known.
+    boolean allKnown = neighbours.size() == services.size();
+    for (var dependency : entry.report().moduleDependencies()) {
+      String name = dependency.name();
+      boolean found;
+      String advice;
+      if (name.startsWith(DEPLOYMENT)) {
+        String deployment = name.substring(DEPLOYMENT.length());
+        found =
+            rars.contains(deployment)
+                || neighbours.stream()
+                    .map(neighbour -> neighbour.report().file())
+                    .anyMatch(f -> deployment.equals(f) || deployment.startsWith(f + "."))
+                || !deployment.endsWith(".rar") && !allKnown;
+        advice =
+            deployment.endsWith(".rar")
+                ? "; add a resource adapter with fileName: " + deployment
+                : "";
+      } else {
+        found = modules.contains(name) || stockModules.contains(name, entry.runtime().wildfly());
+        advice = "; declare it under modules";
+      }
+      if (!found) {
+        findings.add(
+            new Finding(
+                Level.WARNING,
+                "[C14] "
+                    + entry.service().name()
+                    + " depends on "
+                    + name
+                    + " ("
+                    + dependency.locations().getFirst()
+                    + "), which runtime "
+                    + runtime
+                    + " does not have"
+                    + advice,
+                location));
+      }
+    }
+  }
+
+  /** C14 for the adapters that message-driven beans name. */
+  private static void resourceAdapters(
+      List<Finding> findings, Entry entry, List<ResourceAdapter> adapters, String location) {
+    if (entry.runtime().image() != null) {
+      return;
+    }
+    for (var adapter : entry.report().resourceAdapters()) {
+      String name = withoutRar(adapter.name());
+      // A # stands for a RAR inside the EAR, and ${...} is only known to the server.
+      if (!name.contains("#")
+          && !name.contains("${")
+          && !name.equals(EMBEDDED_ADAPTER)
+          && adapters.stream().noneMatch(a -> withoutRar(a.deployedAs()).equals(name))) {
+        findings.add(
+            new Finding(
+                Level.WARNING,
+                "[C14] "
+                    + entry.service().name()
+                    + " has a message-driven bean ("
+                    + adapter.locations().getFirst()
+                    + ") for the resource adapter "
+                    + adapter.name()
+                    + ", which runtime "
+                    + entry.service().runtime()
+                    + " does not have",
+                location));
+      }
+    }
   }
 
   /** C8: a resource comes from the config or from the EAR, not from both. */
@@ -275,14 +410,26 @@ public final class CompatibilityChecker {
       List<Finding> findings, List<Entry> entries, LoadedConfig loaded) {
     Map<String, Set<String>> consumers = new HashMap<>();
     for (Entry entry : entries) {
+      List<ResourceAdapter> adapters = adapters(loaded, entry.service());
       for (var destination : entry.report().jmsConsumed()) {
+        if (isExternal(destination, adapters)) {
+          continue;
+        }
         consumers
             .computeIfAbsent(key(destination.name()), name -> new TreeSet<>())
             .add(entry.service().runtime());
       }
     }
     for (Entry entry : entries) {
+      Set<String> external =
+          adapters(loaded, entry.service()).stream()
+              .flatMap(ResourceAdapter::jndiNames)
+              .map(CompatibilityChecker::key)
+              .collect(Collectors.toSet());
       for (var destination : entry.report().jmsProduced()) {
+        if (external.contains(key(destination.name()))) {
+          continue;
+        }
         Set<String> runtimes = consumers.getOrDefault(key(destination.name()), Set.of());
         // With a consumer in the same container, both may simply have their own queue.
         if (!runtimes.isEmpty() && !runtimes.contains(entry.service().runtime())) {
@@ -323,23 +470,28 @@ public final class CompatibilityChecker {
 
   /** C11, for one driver file as used on a Java version. The bytecode may be null. */
   public static List<Finding> checkDriver(String driver, String file, Bytecode bytecode, int java) {
+    return checkLibrary(
+        "driver " + driver, file, bytecode, java, "; add an overrides.java" + java + " entry");
+  }
+
+  /** C11, for any library that is put into the server. */
+  public static List<Finding> checkLibrary(
+      String what, String file, Bytecode bytecode, int java, String advice) {
     if (bytecode == null || bytecode.javaVersion() <= java) {
       return List.of();
     }
     return List.of(
         new Finding(
             Level.ERROR,
-            "[C11] driver "
-                + driver
+            "[C11] "
+                + what
                 + " ("
                 + file
                 + ") needs Java "
                 + bytecode.javaVersion()
                 + " but is used on Java "
                 + java
-                + "; add an overrides.java"
-                + java
-                + " entry",
+                + advice,
             null));
   }
 

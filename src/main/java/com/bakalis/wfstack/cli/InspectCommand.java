@@ -21,13 +21,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Callable;
+import java.util.stream.Stream;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Mixin;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 import picocli.CommandLine.ParentCommand;
 
-@Command(name = "inspect", description = "Show what EAR files need from the server.")
+@Command(name = "inspect", description = "Show what EAR and WAR files need from the server.")
 final class InspectCommand implements Callable<Integer> {
   private static final List<String> HEADERS =
       List.of(
@@ -49,7 +50,7 @@ final class InspectCommand implements Callable<Integer> {
 
   @Parameters(
       paramLabel = "<ear-file or service>",
-      description = "EAR files or service names (default: every service in the config)")
+      description = "EAR or WAR files, or service names (default: every service in the config)")
   List<String> targets = List.of();
 
   private LoadedConfig loaded;
@@ -86,10 +87,12 @@ final class InspectCommand implements Callable<Integer> {
     if (Files.isRegularFile(Path.of(target))) {
       return inspector.inspect(Path.of(target));
     }
-    if (target.toLowerCase(Locale.ROOT).endsWith(".ear")) {
+    if (target.toLowerCase(Locale.ROOT).matches(".*\\.[ew]ar")) {
       throw new WfstackException("No such file: " + target);
     }
-    return inspector.inspect(target, resolver().resolveService(target, null).file());
+    var artifact = resolver().resolveService(target, null);
+    String deployedAs = loaded.config().service(target).deployedAs(artifact.fileName());
+    return inspector.inspect(target, artifact.file(), deployedAs);
   }
 
   private StackResolver resolver() {
@@ -115,11 +118,22 @@ final class InspectCommand implements Callable<Integer> {
         report.contextRoots().stream().map(EarReport.ContextRoot::path).toList(),
         report.jmsConsumed().stream().map(InspectCommand::destination).toList(),
         report.jmsProduced().stream().map(InspectCommand::destination).toList(),
-        report.datasourceLookups().stream().map(Reference::name).toList(),
+        Stream.concat(
+                report.datasourceLookups().stream().map(Reference::name),
+                report.computedLookups().stream()
+                    .map(Reference::name)
+                    .filter(name -> !name.contains("/jms/"))
+                    .map(name -> pattern(name) + " (built at runtime)"))
+            .toList(),
         NativeLibraries.architecturesByName(report.nativeLibraries()).entrySet().stream()
             .map(e -> e.getKey() + " " + String.join("+", e.getValue()))
             .toList(),
         List.of(report.needsAmd64Emulation() ? "emulation needed" : "native"));
+  }
+
+  /** "java:/jdbc/" and "java:/jdbc/{}" as "java:/jdbc/*". */
+  private static String pattern(String computed) {
+    return (computed.endsWith("/") ? computed + "*" : computed).replace("{}", "*");
   }
 
   private static String destination(JmsDestination destination) {
@@ -141,6 +155,14 @@ final class InspectCommand implements Callable<Integer> {
     }
     details(console, "remote EJB", report.remoteEjbLookups());
     details(console, "security domain", report.securityDomains());
+    details(console, "resource adapter", report.resourceAdapters());
+    details(console, "possible JNDI lookup", report.possibleLookups());
+    for (var lookup : report.computedLookups()) {
+      detail(console, "JNDI name built at runtime", pattern(lookup.name()), lookup.locations());
+    }
+    if (!report.computedLookups().isEmpty()) {
+      console.println("  so the datasources and JMS destinations above may not be all of them");
+    }
     if (!report.moduleDependencies().isEmpty()) {
       console.println(
           "  module dependencies: "

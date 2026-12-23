@@ -47,6 +47,29 @@ jms-queue add --queue-address={{ q.name }} --entries=[{{ q.jndi | cliList }}]
 
 jms-topic add --topic-address={{ t.name }} --entries=[{{ t.jndi | cliList }}]
 {% endfor %}
+{% for a in c.adapters %}
+
+# Resource adapter {{ a.name }}
+/subsystem=resource-adapters/resource-adapter={{ a.rar.name }}:add(archive={{ a.rar.name | cli }}{% if a.transactionSupport is not null %},transaction-support={{ a.transactionSupport }}{% endif %})
+{% for p in a.properties %}
+/subsystem=resource-adapters/resource-adapter={{ a.rar.name }}/config-properties={{ p.key }}:add(value={{ p.value | cli }})
+{% endfor %}
+{% for f in a.connectionFactories %}
+/subsystem=resource-adapters/resource-adapter={{ a.rar.name }}/connection-definitions={{ f.name }}:add(class-name={{ f.objectClass | cli }},jndi-name={{ f.jndi | cli }},enabled=true,use-java-context=true{% if f.minPoolSize is not null %},min-pool-size={{ f.minPoolSize }}{% endif %}{% if f.maxPoolSize is not null %},max-pool-size={{ f.maxPoolSize }}{% endif %})
+{% for p in f.properties %}
+/subsystem=resource-adapters/resource-adapter={{ a.rar.name }}/connection-definitions={{ f.name }}/config-properties={{ p.key }}:add(value={{ p.value | cli }})
+{% endfor %}
+{% endfor %}
+{% for o in a.adminObjects %}
+/subsystem=resource-adapters/resource-adapter={{ a.rar.name }}/admin-objects={{ o.name }}:add(class-name={{ o.objectClass | cli }},jndi-name={{ o.jndi | cli }},enabled=true,use-java-context=true)
+{% for p in o.properties %}
+/subsystem=resource-adapters/resource-adapter={{ a.rar.name }}/admin-objects={{ o.name }}/config-properties={{ p.key }}:add(value={{ p.value | cli }})
+{% endfor %}
+{% endfor %}
+{% if a.defaultForBeans %}
+/subsystem=ejb3:write-attribute(name=default-resource-adapter-name,value={{ a.rar.name | cli }})
+{% endif %}
+{% endfor %}
 {% if c.systemProperties is not empty %}
 
 # System properties

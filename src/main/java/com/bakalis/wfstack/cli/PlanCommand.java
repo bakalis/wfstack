@@ -71,6 +71,18 @@ final class PlanCommand implements Callable<Integer> {
       console.println(
           "Extra networks of " + container.name() + ": " + String.join(", ", container.networks()));
     }
+    for (var module : container.modules()) {
+      console.println("Module of " + container.name() + ": " + module.name());
+    }
+    for (var adapter : container.adapters()) {
+      console.println(
+          "Resource adapter of "
+              + container.name()
+              + ": "
+              + adapter.name()
+              + ", deployed as "
+              + adapter.rar().name());
+    }
     for (var mount : container.mounts()) {
       console.println(
           "Volume of "

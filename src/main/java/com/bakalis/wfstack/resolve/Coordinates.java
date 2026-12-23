@@ -8,15 +8,17 @@ public record Coordinates(
   private static final Pattern SAFE_VERSION = Pattern.compile("[A-Za-z0-9_-][A-Za-z0-9_.+-]*");
 
   /** From groupId:artifactId[:classifier] and a version that may be null. */
-  static Coordinates ear(String artifact, String version) {
+  static Coordinates of(String artifact, String extension, String version) {
     String[] parts = artifact.split(":");
-    return new Coordinates(parts[0], parts[1], parts.length > 2 ? parts[2] : null, "ear", version);
+    String classifier = parts.length > 2 ? parts[2] : null;
+    return new Coordinates(parts[0], parts[1], classifier, extension, version);
   }
 
-  /** From groupId:artifactId:version. */
-  static Coordinates jar(String gav) {
-    String[] parts = gav.split(":");
-    return new Coordinates(parts[0], parts[1], null, "jar", parts[2]);
+  /** From groupId:artifactId:version[:classifier]. */
+  static Coordinates pinned(String text, String extension) {
+    String[] parts = text.split(":");
+    String classifier = parts.length > 3 ? parts[3] : null;
+    return new Coordinates(parts[0], parts[1], classifier, extension, parts[2]);
   }
 
   /** Versions become part of file paths, so those from a server are checked first. */

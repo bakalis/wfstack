@@ -120,7 +120,12 @@ class GenerationTest {
   private Map<String, EarReport> reports() {
     var reports = new TreeMap<String, EarReport>();
     var stack = resolver.resolveAll(null);
-    stack.services().forEach((n, a) -> reports.put(n, new EarInspector().inspect(n, a.file())));
+    for (var service : stack.config().services()) {
+      var artifact = stack.services().get(service.name());
+      String deployedAs = service.deployedAs(artifact.fileName());
+      reports.put(
+          service.name(), new EarInspector().inspect(service.name(), artifact.file(), deployedAs));
+    }
     return reports;
   }
 
@@ -430,7 +435,7 @@ class GenerationTest {
     replace(
         "name: OrdersDS\n        jndi: java:jboss/datasources/OrdersDS\n        driver: pg",
         "name: OrdersDS\n        jndi: java:jboss/datasources/OrdersDS\n        driver: pg2");
-    assertThatThrownBy(this::plan).hasMessageContaining("JDBC driver module org.pg twice");
+    assertThatThrownBy(this::plan).hasMessageContaining("module org.pg twice");
   }
 
   // --- base images ---
@@ -439,7 +444,8 @@ class GenerationTest {
   private static final Runtime WILDFLY_33 = runtime("33.0.2.Final", 17, null);
 
   private static Runtime runtime(String wildfly, int java, String image) {
-    return new Runtime(wildfly, java, null, image, null, null, null, null, null, null, null);
+    return new Runtime(
+        wildfly, java, null, image, null, null, null, null, null, null, null, null, null);
   }
 
   @Test
@@ -527,5 +533,100 @@ class GenerationTest {
     ear("orders", TestEars.javaClass(8, "a/A", TestEars.field(used + "/servlet/Filter")));
     assertThat(findings().stream().map(Finding::message).filter(m -> m.contains("[C3] orders")))
         .hasSize(error ? 1 : 0);
+  }
+
+  // --- modules, resource adapters and WAR files ---
+
+  private void withModuleAdapterAndWar() throws Exception {
+    Files.createDirectories(folder.resolve("stack"));
+    Files.writeString(folder.resolve("stack/extra.jar"), "extra");
+    inRepository("com/acme", "login", "1.4", "jar", "login".getBytes());
+    inRepository("com/acme", "mq", "9.3", "rar", "rar".getBytes());
+    var war = TestEars.archive().file("WEB-INF/classes/a/A.class", TestEars.javaClass(8, "a/A"));
+    inRepository("com/acme", "shop", "2.0", "war", war.bytes());
+    replace("java: 8,", "java: 8, modules: [login], resourceAdapters: [mq],");
+    config =
+        """
+        modules:
+          login: { name: com.acme.login, jars: ['com.acme:login:1.4', ./extra.jar], dependencies: [javax.api, 'org.x:2'] }
+        resourceAdapters:
+          mq:
+            artifact: com.acme:mq:9.3
+            fileName: mq.jmsra.rar
+            transactionSupport: XATransaction
+            defaultForBeans: true
+            properties: { url: 'tcp://${env:HOST}:1' }
+            connectionFactories:
+              - name: CF
+                jndi: java:/jms/CF
+                class: a.b.Factory
+                properties: { password: "${env:DB_PASS}" }
+                pool: { min: 1, max: 5 }
+            adminObjects:
+              - { name: Q, jndi: 'java:/jms/queue/Q', class: a.b.Queue, properties: { base: 'A"B' } }
+        """
+            + config
+            + "  - { name: shop, type: war, artifact: 'com.acme:shop', version: 2.0, runtime: old }\n";
+  }
+
+  @Test
+  void writesModulesAdaptersAndWars() throws Exception {
+    withModuleAdapterAndWar();
+    var layout = generate();
+    Path container = layout.composeFile().resolveSibling("wf-old");
+
+    assertThat(container.resolve("modules/com/acme/login/main/login-1.4.jar")).hasContent("login");
+    assertThat(container.resolve("modules/com/acme/login/main/extra.jar")).hasContent("extra");
+    assertThat(container.resolve("modules/com/acme/login/main/module.xml"))
+        .content()
+        .contains(
+            "<module xmlns=\"urn:jboss:module:1.3\" name=\"com.acme.login\" slot=\"main\">",
+            "<resource-root path=\"login-1.4.jar\"/>\n    <resource-root path=\"extra.jar\"/>",
+            "<module name=\"javax.api\" slot=\"main\"/>\n    <module name=\"org.x\" slot=\"2\"/>");
+    assertThat(container.resolve("adapters/mq.jmsra.rar")).hasContent("rar");
+    assertThat(container.resolve("deployments/shop.war")).exists();
+    assertThat(container.resolve("Dockerfile"))
+        .content()
+        .contains(
+            "COPY --chown=jboss:jboss modules/ $JBOSS_HOME/modules/",
+            "COPY --chown=jboss:jboss adapters/ $JBOSS_HOME/standalone/deployments/");
+    String adapter = "/subsystem=resource-adapters/resource-adapter=mq.jmsra.rar";
+    assertThat(container.resolve("configure.cli"))
+        .content()
+        .contains(
+            adapter + ":add(archive=\"mq.jmsra.rar\",transaction-support=XATransaction)\n",
+            adapter + "/config-properties=url:add(value=\"tcp://${env.HOST}:1\")\n",
+            adapter
+                + "/connection-definitions=CF:add(class-name=\"a.b.Factory\",jndi-name=\"java:/jms/CF\","
+                + "enabled=true,use-java-context=true,min-pool-size=1,max-pool-size=5)\n",
+            adapter
+                + "/connection-definitions=CF/config-properties=password:add(value=\"${env.DB_PASS}\")\n",
+            adapter + "/admin-objects=Q/config-properties=base:add(value=\"A\\\"B\")\n",
+            "/subsystem=ejb3:write-attribute(name=default-resource-adapter-name,value=\"mq.jmsra.rar\")");
+    var plan = layout.plan().containers().getFirst();
+    assertThat(plan.profile()).isEqualTo("standalone-full.xml");
+    assertThat(plan.services().getLast().contextRoots()).containsExactly("/shop");
+    assertThat(new BuildFolderWriter(folder.resolve("work")).readPlan("wfstack-stack"))
+        .isEqualTo(layout.plan());
+
+    String image = layout.images().get("wf-old");
+    Files.writeString(folder.resolve("stack/extra.jar"), "changed");
+    assertThat(generate().images().get("wf-old")).isNotEqualTo(image);
+  }
+
+  @Test
+  void locksModulesAndAdapters() throws Exception {
+    withModuleAdapterAndWar();
+    load();
+    var lock = StackResolver.lock(resolver.resolveAll(null));
+
+    assertThat(lock.artifacts())
+        .containsKeys("jar:./extra.jar", "jar:com.acme:login:1.4", "rar:com.acme:mq:9.3", "shop");
+    assertThat(lock.artifacts().get("jar:./extra.jar").coordinates()).isEqualTo("./extra.jar");
+    assertThat(resolver.resolveAll(lock).libraries()).hasSize(3);
+
+    Files.writeString(folder.resolve("stack/extra.jar"), "changed");
+    assertThatThrownBy(() -> resolver.resolveAll(lock))
+        .hasMessageContaining("differs from the lock file");
   }
 }

@@ -3,7 +3,7 @@ package com.bakalis.wfstack.inspect;
 import java.util.List;
 import java.util.Map;
 
-/** What one class file says about its needs. */
+/** What one class file says about its needs. The resource adapter may be null. */
 record ClassFacts(
     String className,
     boolean usesJavax,
@@ -13,7 +13,8 @@ record ClassFacts(
     MessageDriven messageDriven,
     List<String> datasourceDefinitions,
     List<String> jmsDefinitions,
-    List<String> securityDomains) {
+    List<String> securityDomains,
+    String resourceAdapter) {
 
   /** A {@code @Resource} injection. The lookup is null when only the reference is named. */
   record ResourceRef(String name, String type, String lookup) {}

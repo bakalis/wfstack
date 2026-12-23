@@ -95,15 +95,15 @@ public final class HealthChecker {
             : state.isRunning() ? serverState(container.name()) : state.state();
     List<DeploymentStatus> deployments = new ArrayList<>();
     List<DatasourceStatus> datasources = new ArrayList<>();
+    List<DeploymentStatus> adapters = new ArrayList<>();
     if (server.equals("running")) {
       for (var service : container.services()) {
-        var answer =
-            ask(
-                container,
-                "/deployment=" + quoted(service.earName()) + ":read-attribute(name=status)");
-        // A deployment that failed at startup is removed, so it cannot be asked.
-        String status = answer.success() ? answer.result() : "FAILED";
-        deployments.add(new DeploymentStatus(service.name(), status));
+        deployments.add(
+            new DeploymentStatus(service.name(), deployment(container, service.earName())));
+      }
+      for (var adapter : container.adapters()) {
+        adapters.add(
+            new DeploymentStatus(adapter.name(), deployment(container, adapter.rar().name())));
       }
       for (var datasource : container.datasources()) {
         var answer =
@@ -117,7 +117,13 @@ public final class HealthChecker {
         datasources.add(new DatasourceStatus(datasource.name(), answer.failure()));
       }
     }
-    return new ContainerStatus(container.name(), server, deployments, datasources);
+    return new ContainerStatus(container.name(), server, deployments, datasources, adapters);
+  }
+
+  private String deployment(ContainerPlan container, String file) {
+    var answer = ask(container, "/deployment=" + quoted(file) + ":read-attribute(name=status)");
+    // A deployment that failed at startup is removed, so it cannot be asked.
+    return answer.success() ? answer.result() : "FAILED";
   }
 
   /** Only when needed, because double quotes in arguments get lost on Windows. */

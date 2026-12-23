@@ -30,7 +30,7 @@ final class RepositorySelector {
     var selected = new LinkedHashMap<String, Repository>();
     Credentials configured = configuredCredentials();
     for (var entry : nexus.repositories()) {
-      String url = withSlash(environment.expand(entry.url()));
+      String url = withSlash(entry.url());
       Mirror mirror = settings.mirrorOf(entry.id(), URI.create(url));
       Repository repository =
           mirror == null ? new Repository(url, configured) : mirrored(url, mirror, configured);

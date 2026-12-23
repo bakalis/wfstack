@@ -7,6 +7,7 @@ import com.bakalis.wfstack.compat.Finding;
 import com.bakalis.wfstack.util.WfstackException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -170,6 +171,99 @@ class ConfigLoaderTest {
     assertThat(problems("java: 17 }", "java: 17, " + setting + " }"))
         .singleElement()
         .satisfies(problem -> assertThat(problem).contains(expected));
+  }
+
+  private LoadedConfig loadWith(Map<String, String> variables, String yaml) throws Exception {
+    var shell = new HashMap<>(SHELL);
+    shell.putAll(variables);
+    return new ConfigLoader(shell).load(Files.writeString(folder.resolve("stack.yaml"), yaml));
+  }
+
+  @Test
+  void fillsInTheVariablesThatWfstackReadsItself() throws Exception {
+    var loaded =
+        loadWith(
+            Map.of(
+                "HOST",
+                "nexus.example.com",
+                "V",
+                "1.10",
+                "PG",
+                "42.7.4",
+                "JAVA",
+                "17",
+                "MAX",
+                "9",
+                "ON",
+                "true",
+                "RUNTIME",
+                "wf33"),
+            VALID
+                .replace("https://nexus.example.com/", "https://${env:HOST}/")
+                .replace("version: 2.4", "version: ${env:V}")
+                .replace("postgresql:42.7.4", "postgresql:${env:PG}")
+                .replace("java: 17 }", "java: '${env:JAVA}' }")
+                .replace("max: 30", "max: '${env:MAX}'")
+                .replace("  excludeVersions", "  allowInsecureHttp: ${env:ON}\n  excludeVersions")
+                .replace(
+                    "runtime: wf33\n    datasources", "runtime: ${env:RUNTIME}\n    datasources"));
+
+    assertThat(loaded.findings()).isEmpty();
+    var config = loaded.config();
+    assertThat(config.nexus().repositories().getFirst().url())
+        .isEqualTo("https://nexus.example.com/maven-public");
+    assertThat(config.nexus().allowInsecureHttp()).isTrue();
+    assertThat(config.drivers().get("pg").gav()).isEqualTo("org.postgresql:postgresql:42.7.4");
+    assertThat(config.runtimes().get("wf33").java()).isEqualTo(17);
+    var orders = config.services().getFirst();
+    assertThat(orders.version()).isEqualTo("1.10");
+    assertThat(orders.runtime()).isEqualTo("wf33");
+    assertThat(orders.datasources().getFirst().pool()).isEqualTo(new StackConfig.Pool(5, 9));
+  }
+
+  /** Whatever is filled in may end up in a generated file, so this list guards the secrets. */
+  @Test
+  void keepsTheReferencesThatAreReadWhenTheContainersStart() throws Exception {
+    String x = "'${env:X}'";
+    var loaded =
+        loadWith(
+            Map.of("X", "the-secret"),
+            VALID
+                    .replace("//db/orders", "//${env:X}/orders")
+                    .replace(
+                        "runtimes:\n",
+                        ("environment: { A: %1$s }\nmanagementConsole: { enabled: true, user: %1$s, password: %1$s }\n"
+                                + "components: { c: { type: container, image: i, environment: { B: %1$s }, command: [%1$s], ready: [%1$s] } }\n"
+                                + "runtimes:\n")
+                            .formatted(x))
+                    .replace(
+                        "java: 17 }",
+                        "java: 17, javaOpts: %1$s, cli: [%1$s], environment: { C: %1$s } }"
+                            .formatted(x))
+                + "    environment: { D: %1$s }\n    systemProperties: { e: %1$s }\n    cli: [%1$s]\n"
+                    .formatted(x));
+
+    assertThat(loaded.findings()).isEmpty();
+    assertThat(loaded.config().toString()).doesNotContain("the-secret");
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "version: ${env:NOPE} | stack.yaml:16:5: services[0].version: environment variable NOPE is not set",
+        "version: ${env:EMPTY} | services[0].version: environment variable EMPTY is empty",
+        "version: ${env:A-B} | services[0].version: malformed reference",
+        "version: ${env:BAD} | (value from BAD)",
+      })
+  void reportsAVariableThatCannotBeFilledInOnce(String version, String expected) throws Exception {
+    var loaded =
+        loadWith(Map.of("EMPTY", "", "BAD", "../x"), VALID.replace("version: 2.4", version));
+
+    assertThat(loaded.config()).isNull();
+    assertThat(loaded.findings())
+        .singleElement()
+        .satisfies(f -> assertThat(f.toString()).contains(expected).doesNotContain("../x"));
   }
 
   @Test
@@ -351,5 +445,177 @@ class ConfigLoaderTest {
     assertThat(environment.expand("${env:A}|${env:B}|${env:C}"))
         .isEqualTo("plain|quoted # kept|from shell");
     assertThatThrownBy(() -> environment.expand("${env:D}")).isInstanceOf(WfstackException.class);
+  }
+
+  // --- modules, resource adapters, WAR files, templates ---
+
+  private static final String ADAPTER =
+      """
+      resourceAdapters:
+        mq:
+          artifact: com.acme:mq-ra:9.3
+          properties: { trace: false, level: 1.10 }
+          connectionFactories:
+            - { name: CF, jndi: 'java:/jms/CF', class: a.B$C, properties: { host: h, password: '${env:DB_PASS}' } }
+          adminObjects:
+            - { name: Q, jndi: 'java:/jms/queue/Q', class: a.Q, properties: { base: Q.IN } }
+      """;
+
+  @Test
+  void readsModulesAdaptersAndWars() throws Exception {
+    Files.writeString(folder.resolve("a.jar"), "jar");
+    var loaded =
+        load(
+            "modules: { login: { name: com.acme.login, jars: [./a.jar, 'com.acme:b:1:c'], dependencies: ['x.y:2'] } }\n"
+                + ADAPTER
+                + VALID
+                    .replace("java: 17 }", "java: 17, modules: [login], resourceAdapters: [mq] }")
+                    .replace(
+                        "artifact: com.acme:billing-ear:shaded",
+                        "type: war\n    artifact: com.acme:billing"));
+
+    assertThat(loaded.findings()).isEmpty();
+    var config = loaded.config();
+    var adapter = config.resourceAdaptersOf("wf33").getFirst();
+    assertThat(adapter.deployedAs()).isEqualTo("mq-ra.rar");
+    assertThat(adapter.properties()).isEqualTo(Map.of("trace", "false", "level", "1.10"));
+    assertThat(config.modulesOf("wf33").getFirst().jars()).hasSize(2);
+    assertThat(config.variablesReadBy("wf33")).contains("DB_PASS");
+    assertThat(config.service("billing").deployedAs("billing-3.war")).isEqualTo("billing.war");
+    assertThat(config.service("orders").deployedAs("orders-ear-2.4.ear"))
+        .isEqualTo("orders-ear-2.4.ear");
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "resourceAdapters: [nope] | no resource adapter named 'nope'",
+        "resourceAdapters: [mq, mq2] | java:/jms/CF' is already declared by resource adapter 'mq'",
+        "resourceAdapters: [mq, same] | another adapter of this runtime is also mq-ra.rar",
+        "resourceAdapters: [d1, d2] | only one adapter of a runtime can have defaultForBeans",
+        "resourceAdapters: [clash] | java:/q/A' is already declared by service 'orders'",
+        "modules: [nope] | no module named 'nope'",
+        "modules: [m1, m2] | another module of this runtime is also a.b",
+      })
+  void reportsProblemsWithWhatARuntimeLists(String setting, String expected) throws Exception {
+    String others =
+        """
+          mq2:
+            artifact: com.acme:mq2:1
+            connectionFactories: [ { name: CF, jndi: 'java:/jms/CF', class: a.B } ]
+          same: { artifact: 'com.acme:other:1', fileName: mq-ra.rar }
+          d1: { artifact: 'com.acme:d1:1', defaultForBeans: true }
+          d2: { artifact: 'com.acme:d2:1', defaultForBeans: true }
+          clash:
+            artifact: com.acme:clash:1
+            adminObjects: [ { name: A, jndi: 'java:/q/A', class: a.B } ]
+        modules:
+          m1: { name: a.b, jars: ['g:a:1'] }
+          m2: { name: a.b, jars: ['g:b:1'] }
+        """;
+    assertThat(
+            load(ADAPTER + others + VALID.replace("java: 17 }", "java: 17, " + setting + " }"))
+                .findings())
+        .singleElement()
+        .satisfies(f -> assertThat(f.toString()).contains(expected));
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "modules: { m: { name: a.b, jars: [./none.jar] } } | there is no file",
+        "modules: { m: { name: a.b, jars: ['g:a'] } } | modules.m.jars[0]",
+        "modules: { m: { name: a..b, jars: ['g:a:1'] } } | modules.m.name",
+        "resourceAdapters: { r: { artifact: 'g:a:1', fileName: a.jar } } | resourceAdapters.r.fileName",
+        "resourceAdapters: { r: { artifact: 'g:a:1', properties: { password: x } } } | looks like a secret",
+      })
+  void reportsProblemsInModulesAndAdapters(String line, String expected) throws Exception {
+    assertThat(load(line + "\n" + VALID).findings())
+        .singleElement()
+        .satisfies(f -> assertThat(f.toString()).contains(expected));
+  }
+
+  @Test
+  void theFileNameOfAServiceMustFitItsType() throws Exception {
+    assertThat(problems("name: billing", "name: billing\n    fileName: billing.war"))
+        .singleElement()
+        .asString()
+        .contains("must end with .ear");
+  }
+
+  private static final String TEMPLATED =
+      VALID
+          .replace(
+              "services:\n",
+              """
+              datasourceTemplates:
+                main:
+                  driver: pg
+                  jndi: java:/jdbc/{name}
+                  url: jdbc:postgresql://db/app?name={name}
+                  pool: { min: 1, max: 9 }
+              services:
+              """)
+          .concat(
+              "    datasources:\n"
+                  + "      - { name: ADS, template: main, user: '${env:DB_USER}',"
+                  + " password: '${env:DB_PASS}', pool: { max: 3 } }\n"
+                  + "      - { name: BDS, template: main, jndi: 'java:/B' }\n");
+
+  @Test
+  void datasourcesTakeSettingsFromATemplate() throws Exception {
+    var loaded = load(TEMPLATED);
+
+    assertThat(loaded.findings()).isEmpty();
+    var datasources = loaded.config().service("billing").datasources();
+    assertThat(datasources.get(0))
+        .isEqualTo(
+            new StackConfig.Datasource(
+                "ADS",
+                "java:/jdbc/ADS",
+                "pg",
+                "jdbc:postgresql://db/app?name=ADS",
+                "${env:DB_USER}",
+                "${env:DB_PASS}",
+                false,
+                new StackConfig.Pool(1, 3)));
+    assertThat(datasources.get(1).jndi()).isEqualTo("java:/B");
+  }
+
+  @Test
+  void comparesTheMergedDatasources() throws Exception {
+    // Orders writes out what billing's template says, except for the pool.
+    String orders =
+        "jndi: java:/jdbc/ADS\n        driver: pg\n        url: jdbc:postgresql://db/app?name=ADS";
+    String conflict =
+        TEMPLATED.replace(
+            "jndi: java:jboss/datasources/OrdersDS\n        driver: pg\n        url: jdbc:postgresql://db/orders",
+            orders);
+    assertThat(load(conflict).findings())
+        .singleElement()
+        .satisfies(f -> assertThat(f.message()).contains("'java:/jdbc/ADS' is already declared"));
+  }
+
+  @Test
+  void reportsAnUnknownTemplateOnce() throws Exception {
+    assertThat(
+            load(TEMPLATED.replace("name: BDS, template: main", "name: BDS, template: x"))
+                .findings())
+        .singleElement()
+        .satisfies(f -> assertThat(f.message()).contains("no datasource template named 'x'"));
+  }
+
+  @Test
+  void warnsAboutAnEmptyLogin() throws Exception {
+    var loaded = loadWith(Map.of("DB_PASS", " "), VALID);
+
+    assertThat(loaded.hasErrors()).isFalse();
+    assertThat(loaded.findings())
+        .singleElement()
+        .satisfies(f ->
+            assertThat(f.message())
+                .contains("datasources[0].password", "environment variable DB_PASS is empty"));
   }
 }

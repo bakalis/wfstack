@@ -39,7 +39,7 @@ class WfstackCommandTest {
         @Override
         public Result run(List<String> command, Path workingDirectory) {
           String line = String.join(" ", command);
-          captured.add(line.replace(folder.toString(), "DIR"));
+          captured.add(portable(line));
           if (line.contains("wfstack-deploy.sh")) {
             return new Result(deployFailure == null ? 0 : 1, "", deployFailure);
           }
@@ -66,10 +66,15 @@ class WfstackCommandTest {
 
         @Override
         public int runVisibly(List<String> command, Path workingDirectory) {
-          commands.add(String.join(" ", command).replace(folder.toString(), "DIR"));
+          commands.add(portable(String.join(" ", command)));
           return 0;
         }
       };
+
+  /** The same text on every OS and in every temporary folder. */
+  private String portable(String line) {
+    return line.replace(folder.toString(), "DIR").replace('\\', '/');
+  }
 
   @BeforeEach
   void writeEar() {
@@ -199,6 +204,17 @@ class WfstackCommandTest {
     assertThat(out.toString()).contains("/shop").containsPattern("(?m)^orders +Java 17");
     assertThat(run("inspect", "nope", "-f", file, "--work-dir", work)).isEqualTo(1);
     assertThat(err.toString()).contains("No service named 'nope'");
+  }
+
+  @Test
+  void aVersionMayComeFromAVariable() throws Exception {
+    shell.putAll(Map.of("ADMIN", "a", "SECRET", "b", "ORDERS_VERSION", "1.10"));
+    String file = config("${env:ORDERS_VERSION}", "${env:SECRET}");
+
+    assertThat(run("resolve", "-f", file, "--work-dir", folder.toString())).isZero();
+    assertThat(Files.readString(folder.resolve("stack.lock")))
+        .contains("\"requestedVersion\" : \"1.10\"")
+        .doesNotContain("${env:");
   }
 
   @Test

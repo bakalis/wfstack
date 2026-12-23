@@ -58,6 +58,8 @@ class CompatibilityCheckerTest {
     List<JmsDestination> produced = List.of();
     List<BundledResource> bundled = List.of();
     List<Reference> datasources = List.of();
+    List<Reference> modules = List.of();
+    List<Reference> adapters = List.of();
     boolean emulation;
   }
 
@@ -79,6 +81,9 @@ class CompatibilityCheckerTest {
             ear.bundled,
             ear.datasources,
             List.of(),
+            List.of(),
+            ear.modules,
+            ear.adapters,
             List.of(),
             List.of(),
             List.of(),
@@ -201,5 +206,127 @@ class CompatibilityCheckerTest {
   void c12Localhost(String url, boolean warning) throws Exception {
     config = CONFIG.replace("jdbc:pg://db/x", url);
     assertThat(findings()).hasSize(warning ? 1 : 0).allMatch(f -> f.startsWith("WARNING [C12]"));
+  }
+
+  // --- C14, and what resource adapters change ---
+
+  private static List<Reference> reference(String name) {
+    return List.of(new Reference(name, List.of("a.xml")));
+  }
+
+  private void withAdapter(String settings) {
+    config =
+        config.replace(
+                "a: { wildfly: 26.1.3.Final, java: 11 }",
+                "a: { wildfly: 26.1.3.Final, java: 11, resourceAdapters: [mq], modules: [m] }")
+            + """
+            modules: { m: { name: com.acme.login, jars: ['g:a:1'] } }
+            resourceAdapters:
+              mq:
+                artifact: g:mq:1
+                fileName: mq.jmsra.rar
+                adminObjects: [ { name: X, jndi: 'java:/jms/queue/X', class: a.B } ]
+            """
+            + settings;
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "org.slf4j",
+        "org.pg", // the driver of a neighbour
+        "java.sql",
+        "com.acme.login",
+        "deployment.mq.jmsra.rar",
+        "deployment.one.ear",
+        "deployment.one.ear.web.war"
+      })
+  void c14AcceptsWhatTheRuntimeHas(String module) throws Exception {
+    withAdapter("");
+    ear("one", e -> {});
+    ear("two", e -> e.modules = reference(module));
+    assertThat(findings()).isEmpty();
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "com.acme.none, declare it under modules",
+    "org.slf4j:9, declare it under modules",
+    "deployment.none.rar, add a resource adapter with fileName: none.rar",
+    "deployment.none.ear, does not have",
+  })
+  void c14WarnsAboutWhatIsMissing(String module, String advice) throws Exception {
+    ear("one", e -> {});
+    ear("two", e -> e.modules = reference(module));
+    assertThat(findings())
+        .singleElement()
+        .asString()
+        .startsWith("WARNING [C14] two depends on " + module + " (a.xml)")
+        .contains(advice);
+  }
+
+  @Test
+  void c14DoesNotGuess() throws Exception {
+    // The EAR of the neighbour is not on this computer, so its file name is not known.
+    ear("two", e -> e.modules = reference("deployment.some.ear"));
+    assertThat(findings()).isEmpty();
+
+    ear("two", e -> e.modules = reference("com.acme.none"));
+    config = config.replace("java: 11 }", "java: 11, image: my/image }");
+    assertThat(findings()).isEmpty();
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "javax.jms.api, 10.1.0.Final, true",
+    "org.wildfly.extension.microprofile.health-smallrye, 10.1.0.Final, false",
+    "java.sql, 10.1.0.Final, false",
+    "org.picketbox, 23.0.2.Final, true",
+    "org.slf4j, 99.0.0.Final, true",
+  })
+  void knowsTheModulesOfEachVersion(String module, String wildfly, boolean known) {
+    assertThat(new StockModules().contains(module, wildfly)).isEqualTo(known);
+  }
+
+  @Test
+  void beansOfAnAdapterNeedNoDeclaredDestination() throws Exception {
+    var external =
+        List.of(
+            new JmsDestination(
+                "ORDERS.IN", DestinationType.QUEUE, Certainty.DECLARED, "mq.jmsra", List.of("a")));
+    ear(
+        "two",
+        e -> {
+          e.consumed = external;
+          e.adapters = reference("mq.jmsra");
+        });
+    assertThat(findings()).singleElement().asString().contains("[C14]", "adapter mq.jmsra,");
+
+    withAdapter("");
+    assertThat(findings()).isEmpty();
+  }
+
+  @Test
+  void aDefaultAdapterServesAllOtherBeans() throws Exception {
+    withAdapter("");
+    ear("two", e -> e.consumed = queue("ORDERS.IN", Certainty.DECLARED));
+    assertThat(findings()).singleElement().asString().contains("[C7]");
+    withAdapterDefault();
+    assertThat(findings()).isEmpty();
+  }
+
+  private void withAdapterDefault() {
+    config =
+        config.replace(
+            "fileName: mq.jmsra.rar", "fileName: mq.jmsra.rar\n    defaultForBeans: true");
+  }
+
+  @Test
+  void c10LeavesOutQueuesOfAnAdapter() throws Exception {
+    ear("two", e -> e.produced = queue("java:/jms/queue/X", Certainty.DECLARED));
+    ear("far", e -> e.consumed = queue("java:/jms/queue/X", Certainty.DECLARED));
+    assertThat(findings()).anySatisfy(f -> assertThat(f).contains("[C10]"));
+    withAdapter("");
+    assertThat(findings()).noneSatisfy(f -> assertThat(f).contains("[C10]"));
   }
 }

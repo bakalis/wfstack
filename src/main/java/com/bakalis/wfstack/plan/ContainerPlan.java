@@ -3,6 +3,7 @@ package com.bakalis.wfstack.plan;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * One WildFly instance with every service assigned to it. The base digest is null for images that
@@ -36,7 +37,15 @@ public record ContainerPlan(
     Map<String, String> variables,
     List<String> networks,
     List<MountPlan> mounts,
-    ConsoleUser consoleUser) {
+    ConsoleUser consoleUser,
+    List<ModulePlan> modules,
+    List<AdapterPlan> adapters) {
+
+  public ContainerPlan {
+    // A plan.json from before there were modules and resource adapters.
+    modules = Objects.requireNonNullElse(modules, List.of());
+    adapters = Objects.requireNonNullElse(adapters, List.of());
+  }
 
   public ContainerPlan withServices(List<ServicePlan> replacement) {
     return new ContainerPlan(
@@ -65,7 +74,9 @@ public record ContainerPlan(
         variables,
         networks,
         mounts,
-        consoleUser);
+        consoleUser,
+        modules,
+        adapters);
   }
 
   /** The source is an absolute path on this computer, or else the key of a volume. */
@@ -105,6 +116,38 @@ public record ContainerPlan(
       String user,
       String password,
       boolean xa,
+      Integer minPoolSize,
+      Integer maxPoolSize) {}
+
+  /** A file that is copied into the image under the given name. */
+  public record FilePlan(String name, Path file, String sha256) {}
+
+  public record ModulePlan(
+      String name, String slot, List<FilePlan> jars, List<DependencyPlan> dependencies) {
+    /** Below WildFly's folder for modules. */
+    public String folder() {
+      return name.replace('.', '/') + "/" + slot;
+    }
+  }
+
+  public record DependencyPlan(String name, String slot) {}
+
+  /** Optional values are null. Property values keep their references. */
+  public record AdapterPlan(
+      String name,
+      FilePlan rar,
+      String transactionSupport,
+      boolean defaultForBeans,
+      Map<String, String> properties,
+      List<AdapterObjectPlan> connectionFactories,
+      List<AdapterObjectPlan> adminObjects) {}
+
+  /** A connection factory or an admin object, which has no pool sizes. */
+  public record AdapterObjectPlan(
+      String name,
+      String jndi,
+      String objectClass,
+      Map<String, String> properties,
       Integer minPoolSize,
       Integer maxPoolSize) {}
 

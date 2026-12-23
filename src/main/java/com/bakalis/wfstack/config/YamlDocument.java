@@ -20,7 +20,8 @@ final class YamlDocument {
   private static final Pattern RESOURCE = Pattern.compile("/(networks|volumes)/[^/]+");
   private static final Pattern VARIABLE =
       Pattern.compile(
-          "(/(runtimes|services|components)/[^/]+)?/environment/[^/]+|/services/[^/]+/systemProperties/[^/]+");
+          "(/(runtimes|services|components)/[^/]+)?/environment/[^/]+|/services/[^/]+/systemProperties/[^/]+"
+              + "|/resourceAdapters/.+/properties/[^/]+|/resourceAdapters/[^/]+/properties/[^/]+");
 
   private final String fileName;
   private final Map<JsonPointer, JsonLocation> locations = new HashMap<>();
@@ -60,7 +61,7 @@ final class YamlDocument {
 
   private JsonNode read(JsonParser parser, JsonPointer pointer) throws IOException {
     locations.putIfAbsent(pointer, parser.currentTokenLocation());
-    // Environment variables are text, so 1.10 and true stay exactly as written.
+    // Variables and properties are text, so 1.10 and true stay exactly as written.
     if (parser.currentToken().isScalarValue()
         && parser.currentToken() != JsonToken.VALUE_NULL
         && VARIABLE.matcher(pointer.toString()).matches()) {

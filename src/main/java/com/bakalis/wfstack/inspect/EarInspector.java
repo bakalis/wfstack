@@ -2,6 +2,7 @@ package com.bakalis.wfstack.inspect;
 
 import com.bakalis.wfstack.util.WfstackException;
 import com.bakalis.wfstack.util.XmlParser;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.jar.Manifest;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -36,19 +38,25 @@ public final class EarInspector {
   private final ClassScanner classScanner = new ClassScanner();
   private final XmlParser xmlParser = new XmlParser();
 
-  /** Inspects an EAR and names the report after the file. */
-  public EarReport inspect(Path ear) {
-    return inspect(ear.getFileName().toString().replaceFirst("(?i)\\.ear$", ""), ear);
+  /** Inspects an EAR or WAR and names the report after the file. */
+  public EarReport inspect(Path file) {
+    return inspect(file.getFileName().toString().replaceFirst("(?i)\\.[ew]ar$", ""), file);
   }
 
-  public EarReport inspect(String name, Path ear) {
+  public EarReport inspect(String name, Path file) {
+    return inspect(name, file, file.getFileName().toString());
+  }
+
+  /** The last name is the one in the server, which decides the context root of a WAR. */
+  public EarReport inspect(String name, Path ear, String deployedAs) {
     var findings = new ReportBuilder();
     try (var zip = new ZipFile(ear.toFile())) {
-      scan(zip, "", new Archive("", Role.EAR, 0), findings);
+      boolean war = deployedAs.toLowerCase(Locale.ROOT).endsWith(".war");
+      scan(zip, "", new Archive("", war ? Role.WAR : Role.EAR, 0, deployedAs), findings);
     } catch (IOException | IllegalArgumentException e) {
       throw new WfstackException("Cannot read " + ear + ": " + e.getMessage(), e);
     }
-    return findings.build(name, ear.getFileName().toString());
+    return findings.build(name, deployedAs);
   }
 
   enum Role {
@@ -58,8 +66,12 @@ public final class EarInspector {
     LIBRARY
   }
 
-  /** An archive being scanned. The path is empty for the EAR itself. */
-  record Archive(String path, Role role, int depth) {
+  /** An archive being scanned. The path is empty for the outermost one. */
+  record Archive(String path, Role role, int depth, String fileName) {
+    Archive(String path, Role role, int depth) {
+      this(path, role, depth, path);
+    }
+
     String locate(String entry) {
       return path.isEmpty() ? entry : path + "!/" + entry;
     }
@@ -96,6 +108,8 @@ public final class EarInspector {
           String architecture = ElfReader.architecture(in.readNBytes(ElfReader.HEADER_BYTES));
           findings.nativeLibrary(archive.locate(name), architecture);
         }
+      } else if (name.equals("META-INF/MANIFEST.MF")) {
+        scanManifest(zip, entry, archive.locate(name), archiveFindings, findings);
       } else if (DESCRIPTOR.matcher(name).matches()) {
         scanDescriptor(zip, entry, name, archive, archiveFindings, findings);
       } else if (name.endsWith("META-INF/jboss-ejb-client.properties")) {
@@ -192,6 +206,24 @@ public final class EarInspector {
       archiveFindings.classFacts(classScanner.scan(bytes), location);
     } catch (RuntimeException e) {
       findings.warnOnce(location + " could not be analysed: " + e.getMessage());
+    }
+  }
+
+  private static void scanManifest(
+      ZipFile zip,
+      ZipEntry entry,
+      String location,
+      ArchiveFindings archiveFindings,
+      ReportBuilder findings)
+      throws IOException {
+    byte[] bytes = read(zip, entry, location, findings);
+    if (bytes == null) {
+      return;
+    }
+    try {
+      archiveFindings.manifest(new Manifest(new ByteArrayInputStream(bytes)), location);
+    } catch (IOException e) {
+      findings.warnOnce(location + " is not a valid manifest: " + e.getMessage());
     }
   }
 

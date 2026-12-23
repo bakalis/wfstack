@@ -10,6 +10,7 @@ The build spec is `docs/DESIGN.md`. Read the relevant section before changing a 
 - Fix formatting: `mvn spotless:apply`
 - App image for this OS: `mvn package && packaging/build-app-image.sh` (needs `jpackage` from a JDK 21+)
 - Integration test (needs Docker; starts WildFly 10, 26 and 42): `mvn test -Dtest=StackIT`
+- External JMS test (needs Docker and Maven Central): `mvn test -Dtest=ExternalJmsIT`
 - Run: `java -jar target/wfstack-0.1.0-SNAPSHOT-all.jar --help`
 
 ## Rules
@@ -39,6 +40,9 @@ The build spec is `docs/DESIGN.md`. Read the relevant section before changing a 
 - `environment`, `networks` and `volumes` in the config: done (2026-12-23), tested with `StackIT`.
 - Milestone 6 (components of type `container`): done 2026-12-23, tested with `StackIT` and `samples/`
   on Apple Silicon.
+- Server modules, resource adapters (external JMS), WAR services, datasource templates and check C14:
+  done 2026-12-23, tested with `ExternalJmsIT` (ActiveMQ on WildFly 10, 23, 42) on Apple Silicon. Not
+  tried with IBM MQ.
 - Milestones 7 and 8 (shared Artemis broker, Kafka) are planned in `docs/DESIGN.md`. The user wants
   them, but start only when the user says so.
 

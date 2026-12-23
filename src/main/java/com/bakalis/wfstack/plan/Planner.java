@@ -7,14 +7,21 @@ import com.bakalis.wfstack.config.StackConfig;
 import com.bakalis.wfstack.config.StackConfig.Datasource;
 import com.bakalis.wfstack.config.StackConfig.Destination;
 import com.bakalis.wfstack.config.StackConfig.MessagingMode;
+import com.bakalis.wfstack.config.StackConfig.Module;
 import com.bakalis.wfstack.config.StackConfig.Resource;
+import com.bakalis.wfstack.config.StackConfig.ResourceAdapter;
 import com.bakalis.wfstack.config.StackConfig.Runtime;
 import com.bakalis.wfstack.config.StackConfig.Service;
 import com.bakalis.wfstack.inspect.EarReport;
+import com.bakalis.wfstack.plan.ContainerPlan.AdapterObjectPlan;
+import com.bakalis.wfstack.plan.ContainerPlan.AdapterPlan;
 import com.bakalis.wfstack.plan.ContainerPlan.ConsoleUser;
 import com.bakalis.wfstack.plan.ContainerPlan.DatasourcePlan;
+import com.bakalis.wfstack.plan.ContainerPlan.DependencyPlan;
 import com.bakalis.wfstack.plan.ContainerPlan.DestinationPlan;
 import com.bakalis.wfstack.plan.ContainerPlan.DriverPlan;
+import com.bakalis.wfstack.plan.ContainerPlan.FilePlan;
+import com.bakalis.wfstack.plan.ContainerPlan.ModulePlan;
 import com.bakalis.wfstack.plan.ContainerPlan.MountPlan;
 import com.bakalis.wfstack.plan.ContainerPlan.ServicePlan;
 import com.bakalis.wfstack.plan.StackPlan.ResourcePlan;
@@ -150,7 +157,9 @@ public final class Planner {
     }
     List<DestinationPlan> queues = destinations(services, service -> service.jms().queues());
     List<DestinationPlan> topics = destinations(services, service -> service.jms().topics());
-    boolean jms = !queues.isEmpty() || !topics.isEmpty();
+    // Only this profile gives applications the JMS API, which they need for an outside broker too.
+    boolean needsJms =
+        !queues.isEmpty() || !topics.isEmpty() || !runtime.resourceAdapters().isEmpty();
     List<String> cli =
         Stream.concat(Stream.of(runtime.cli()), services.stream().map(Service::cli))
             .flatMap(Collection::stream)
@@ -158,21 +167,37 @@ public final class Planner {
     String platform = runtime.platform().equals("auto") ? hostPlatform : runtime.platform();
     BaseImage base = baseImages.select(runtime, platform);
     List<DriverPlan> drivers = datasources.stream().map(DatasourcePlan::driver).distinct().toList();
+    List<ModulePlan> modules =
+        config.modulesOf(runtimeName).stream().map(m -> module(m, resolved)).toList();
+    for (ModulePlan module : modules) {
+      requireDistinct(
+          runtimeName,
+          "JAR of module " + module.name(),
+          module.jars().stream().map(FilePlan::name).toList());
+    }
     requireDistinct(
-        runtimeName, "JDBC driver module", drivers.stream().map(DriverPlan::module).toList());
+        runtimeName,
+        "module",
+        Stream.concat(
+                drivers.stream().map(DriverPlan::module),
+                modules.stream().filter(m -> m.slot().equals("main")).map(ModulePlan::name))
+            .toList());
+    List<AdapterPlan> adapters =
+        config.runtimes().get(runtimeName).resourceAdapters().stream()
+            .map(name -> adapter(name, config.resourceAdapters().get(name), resolved))
+            .toList();
     List<ServicePlan> servicePlans =
         services.stream()
             .map(s -> service(s.name(), resolved.services().get(s.name()), reports.get(s.name())))
             .toList();
-    requireDistinct(
-        runtimeName, "EAR file", servicePlans.stream().map(ServicePlan::earName).toList());
+    requireDistinct(runtimeName, "file", servicePlans.stream().map(ServicePlan::earName).toList());
     var console = config.managementConsole();
     return new ContainerPlan(
         containerName(runtimeName),
         runtime.wildfly(),
         runtime.java(),
         matrix.row(runtime.wildfly()).range(),
-        jms && !runtime.profile().startsWith("standalone-full")
+        needsJms && !runtime.profile().startsWith("standalone-full")
             ? "standalone-full.xml"
             : runtime.profile(),
         base.name(),
@@ -195,7 +220,54 @@ public final class Planner {
         config.environmentOf(runtimeName),
         List.copyOf(config.networksOf(runtimeName)),
         runtime.volumes().stream().map(v -> mount(Mount.parse(v), configFile)).toList(),
-        console.enabled() ? new ConsoleUser(console.user(), console.password()) : null);
+        console.enabled() ? new ConsoleUser(console.user(), console.password()) : null,
+        modules,
+        adapters);
+  }
+
+  private static ModulePlan module(Module module, ResolvedStack resolved) {
+    String[] name = module.name().split(":");
+    return new ModulePlan(
+        name[0],
+        name.length > 1 ? name[1] : "main",
+        module.jars().stream()
+            .map(jar -> resolved.library("jar", jar))
+            .map(jar -> new FilePlan(jar.fileName(), jar.file(), jar.sha256()))
+            .toList(),
+        module.dependencies().stream()
+            .map(dependency -> dependency.split(":"))
+            .map(parts -> new DependencyPlan(parts[0], parts.length > 1 ? parts[1] : "main"))
+            .toList());
+  }
+
+  private static AdapterPlan adapter(String name, ResourceAdapter adapter, ResolvedStack resolved) {
+    ResolvedArtifact rar = resolved.library("rar", adapter.artifact());
+    return new AdapterPlan(
+        name,
+        new FilePlan(adapter.deployedAs(), rar.file(), rar.sha256()),
+        adapter.transactionSupport(),
+        adapter.defaultForBeans(),
+        new TreeMap<>(adapter.properties()),
+        adapter.connectionFactories().stream()
+            .map(factory ->
+                new AdapterObjectPlan(
+                    factory.name(),
+                    factory.jndi(),
+                    factory.factoryClass(),
+                    new TreeMap<>(factory.properties()),
+                    factory.pool().min(),
+                    factory.pool().max()))
+            .toList(),
+        adapter.adminObjects().stream()
+            .map(object ->
+                new AdapterObjectPlan(
+                    object.name(),
+                    object.jndi(),
+                    object.objectClass(),
+                    new TreeMap<>(object.properties()),
+                    null,
+                    null))
+            .toList());
   }
 
   private static void requireDistinct(String runtime, String what, List<String> names) {
@@ -217,7 +289,7 @@ public final class Planner {
         name,
         artifact.coordinates().version(),
         artifact.source(),
-        artifact.file().getFileName().toString(),
+        report.file(),
         artifact.file(),
         artifact.sha256(),
         report.contextRoots().stream().map(EarReport.ContextRoot::path).toList());

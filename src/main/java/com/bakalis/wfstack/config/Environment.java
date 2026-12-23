@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
 
 /** Environment variables from the shell, and from a .env file next to the config. */
 public final class Environment {
-  static final Pattern REFERENCE = Pattern.compile("\\$\\{env:([A-Za-z_][A-Za-z0-9_]*)}");
+  private static final Pattern REFERENCE = Pattern.compile("\\$\\{env:([A-Za-z_][A-Za-z0-9_]*)}");
   private static final Pattern ENV_LINE =
       Pattern.compile("(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(.*)");
 
@@ -57,9 +57,28 @@ public final class Environment {
     return values.containsKey(name);
   }
 
+  /** Variables in a text that are set, but to nothing: NAME= in .env. */
+  List<String> emptyIn(String text) {
+    return namesIn(text).stream().filter(name -> isSet(name) && get(name).isBlank()).toList();
+  }
+
   /** The value, or null when the variable is not set. */
   public String get(String name) {
     return values.get(name);
+  }
+
+  static String notSet(String name) {
+    return "environment variable " + name + " is not set in the shell or in .env";
+  }
+
+  /** True when the text is one reference and nothing else. */
+  static boolean isReference(String text) {
+    return REFERENCE.matcher(text).matches();
+  }
+
+  /** True for something like ${env:MY-NAME}, which would otherwise be taken literally. */
+  static boolean hasMalformedReference(String text) {
+    return REFERENCE.matcher(text).replaceAll("").contains("${env:");
   }
 
   /** Names of the variables that a text refers to. */

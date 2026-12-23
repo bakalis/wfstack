@@ -29,7 +29,7 @@ On 23 December 2026, milestones 0 to 6 are built and work with three sample serv
 | 5 | `redeploy`, `logs`, `up --dev`, port check, admin console, app image | The manual smoke test on Windows and on a Mac, with an image built by CI |
 | 6 | Components of type container, component addresses, system properties per service | A database or other component that the real services need |
 
-- **Tests:** 221 unit tests pass. Two integration tests start real WildFly 10, 26 and 42 servers with PostgreSQL. They also cover environment variables, an external network, volumes and a database component.
+- **Tests:** 274 unit tests pass. A separate integration test sends a message through ActiveMQ's resource adapter on WildFly 10, 23 and 42. Two others start real WildFly 10, 26 and 42 servers with PostgreSQL. They also cover environment variables, an external network, volumes and a database component.
 - **Samples:** billing (WildFly 10, Java 8), orders (26, Java 11) and shipping (33, Java 17) run together with a PostgreSQL component, each with its own database connection and queue.
 - **Next:** the user wants a shared broker and room for other kinds, such as Kafka. Components are built; the two brokers are planned in *Shared Artemis broker* and *Kafka broker*.
 - **Biggest open risk:** no real service has run yet. Running `inspect` and `validate` on the real EARs comes before milestone 7.
@@ -262,14 +262,82 @@ services:
 | `nexus.repositories` | yes, unless every service is pinned and present locally | Absolute http(s) URLs ending in `/` (add it if missing) |
 | `runtimes.<name>.wildfly` | yes | Must match `\d+\.\d+\.\d+\.Final` |
 | `runtimes.<name>.java` | yes | One of 8, 11, 17, 21 (extendable list in code) |
-| `runtimes.<name>.profile` | no | Default `standalone.xml`; forced to `standalone-full.xml` if any service on the runtime declares JMS |
+| `runtimes.<name>.profile` | no | Default `standalone.xml`; forced to `standalone-full.xml` if any service on the runtime declares JMS, or the runtime has resource adapters |
 | `services[].name` | yes | Unique; lowercase letters, digits and hyphens (used in container and file names) |
 | `services[].artifact` | yes | `groupId:artifactId` or `groupId:artifactId:classifier` |
 | `services[].version` | no | Omitted = latest release from Nexus |
 | `services[].runtime` | yes | Must name a key in `runtimes` |
 | `datasources[].driver` | yes | Must name a key in `drivers` |
 | `datasources[].jndi` | yes | Must start with `java:` |
-| Any string value |  | `${env:NAME}` is a reference to an environment variable; the tool checks it is set and passes it to the container, but never writes the value to a file |
+| Any value |  | `${env:NAME}` is a reference to an environment variable; see *Environment variables in values* |
+
+**Environment variables in values**
+
+`${env:NAME}` works in every value, but not in keys. Who reads the value decides what happens to it:
+
+| Read by | Values | What happens |
+| --- | --- | --- |
+| WildFly or Docker Compose, when the containers start | `environment`, `systemProperties`, `cli`, `javaOpts`, `volumes` of runtimes and components, `command` and `ready` of components, `url`, `user` and `password` of datasources and their templates, `properties` of resource adapters, the admin console's login | The reference stays, so the value never gets into a generated file |
+| wfstack | All others, such as versions, images, ports and repositories | Filled in once while loading, before the schema check. The value may appear in generated files and in the lock file |
+
+- Numbers and yes/no settings are converted, so `java: ${env:JAVA}` works.
+- A variable that is not set, or that is empty where wfstack reads it, is an error at the line of the reference.
+- The list of the first kind is in `EnvironmentReferences`. A new setting that may hold a secret must be added there.
+
+**Modules, resource adapters, WAR files and datasource templates**
+
+```yaml
+modules:                                   # server modules, for the runtimes that list them
+  acme-login:
+    name: com.acme.login                   # what EARs depend on; com.acme.login:2 for slot 2
+    jars: [com.acme:login:1.4, ./lib/login-extra.jar]
+    dependencies: [javax.api, org.picketbox]
+
+resourceAdapters:
+  mq:
+    artifact: com.acme.mq:mq-jmsra:9.3     # or ./lib/mq.rar
+    fileName: mq.jmsra.rar                 # deployed under exactly this name; default <artifactId>.rar
+    transactionSupport: XATransaction      # optional: NoTransaction, LocalTransaction
+    defaultForBeans: true                  # message-driven beans that name no adapter use this one
+    properties: { traceEnabled: false }    # of the adapter itself
+    connectionFactories:
+      - name: OrdersCF
+        jndi: java:/jms/OrdersCF
+        class: com.acme.mq.ManagedConnectionFactoryImpl
+        properties: { hostName: mq.example.com, port: 1414, password: '${env:MQ_PASS}' }
+        pool: { min: 0, max: 20 }
+    adminObjects:
+      - name: OrdersQueue
+        jndi: java:/jms/queue/Orders
+        class: com.acme.mq.QueueProxy
+        properties: { baseQueueName: ORDERS.IN }
+
+datasourceTemplates:
+  main:                                    # any setting of a datasource except name
+    driver: postgres
+    jndi: java:/jdbc/{name}                # {name} becomes the datasource's name, here and in url
+    url: jdbc:postgresql://db.example.com/app?ApplicationName={name}
+    pool: { min: 0, max: 10 }
+
+runtimes:
+  wf10-j8: { wildfly: 10.1.0.Final, java: 8, modules: [acme-login], resourceAdapters: [mq] }
+
+services:
+  - name: shop
+    artifact: com.acme:shop
+    type: war                              # default ear
+    fileName: shop.war                     # optional; default <artifactId>.war
+    runtime: wf10-j8
+    datasources:
+      - { name: ShopDS, template: main, user: '${env:SHOP_USER}', password: '${env:SHOP_PASS}' }
+```
+
+- **JARs and RARs** are Maven coordinates (`group:artifact:version[:classifier]`) or a path that starts with `./`, `../`, `/`, `~/` or a drive letter. Both are in the lock file.
+- **Modules** are written as `module.xml` plus JARs below WildFly's `modules` folder, not with `module add`, so they can be read and compared in the build folder.
+- **Resource adapters** belong to the server, so all services of a runtime share them. They are part of the image, also with `up --dev`. Property values may hold secrets and are read when WildFly starts.
+- **External JMS** (IBM MQ, ActiveMQ) is a resource adapter: connection factories to send with, admin objects for the queues, and `defaultForBeans` or `@ResourceAdapter` for message-driven beans. The broker is an existing one, or a component of type `container`.
+- **WAR files** get a name without the version, because WildFly derives the context root from it. An EAR keeps its versioned file name unless `fileName` is set.
+- **Templates** are merged before the schema check. A datasource's own settings win, also within `pool`. C5 compares the merged result.
 
 **Validation errors (fail the run)**
 
@@ -279,7 +347,7 @@ services:
 - Two services on the same runtime declare the same JNDI name (datasource or JMS) with different settings.
 - A password or user given as a literal string instead of `${env:...}`. This is a warning in `validate` and an error in `up`, so secrets never end up in generated files.
 
-**MISSING-02:** Whether any services need configuration that this format does not cover (security domains, mail sessions, JNDI bindings, logging, global modules, resource adapters). Until known, the per-service and per-runtime `cli:` lists are the escape hatch.
+**MISSING-02:** Whether any services need configuration that this format does not cover (security domains, mail sessions, JNDI bindings, logging, global modules). Resource adapters and modules have settings of their own. Until known, the per-service and per-runtime `cli:` lists are the escape hatch.
 
 ## Artifact resolution
 
@@ -308,7 +376,7 @@ resolve(groupId, artifactId, classifier?, extension, version?):
 1. For each repository, fetch `<repo>/<groupPath>/<artifactId>/maven-metadata.xml`. A 404 means "not in this repository".
 2. Collect every `<versioning><versions><version>`, across all repositories.
 3. Drop versions ending in `-SNAPSHOT` and versions matching `nexus.excludeVersions`.
-4. Sort with `org.apache.maven.artifact.versioning.ComparableVersion` and take the highest.
+4. Sort with `org.apache.maven.artifact.versioning.ComparableVersion` and take the highest that has the file. A version without one is skipped with a warning that names it, up to ten times.
 5. If `<release>` differs from the result, print both in `plan` output. Nexus sets `<release>` to whatever was deployed last, so a hotfix of an old line deployed after a newer release would otherwise win.
 
 **Pinned SNAPSHOT versions**
@@ -385,7 +453,10 @@ The inspector opens each EAR, including nested WARs, EJB JARs and `lib/` JARs, a
 | Remote EJB lookups | String constants starting with `ejb:`, and `jboss-ejb-client.xml` / `jboss-ejb-client.properties` | Detect service-to-service EJB calls (MISSING-06) |
 | Security domains | `jboss-web.xml` / `jboss-app.xml` `<security-domain>`, `jboss-ejb3.xml` security entries, `@SecurityDomain` | Report for MISSING-02 |
 | Native libraries | Entries ending in `.so`, `.dylib`, `.dll`, `.jnilib`; for `.so`, read the ELF header `e_machine` field (62 = x86-64, 183 = AArch64) | CPU architecture check |
-| Module dependencies | `jboss-deployment-structure.xml` `<module name=...>` entries | Report; warn when a module does not exist in the target range |
+| Module dependencies | `jboss-deployment-structure.xml` `<module name=...>` entries and `Dependencies:` in manifests, unless optional | C14 |
+| Resource adapters | `@ResourceAdapter` and `<resource-adapter-name>` in `jboss-ejb3.xml` of message-driven beans | C14; C7 and C10 leave their destinations out |
+| Names built at runtime | String constants such as `java:/jdbc/` that are only the start of a name, or have variable parts | Reported, because the lists of names are not complete then |
+| Other JNDI names | Complete `java:/...` string constants | Reported as possible lookups |
 
 **Output**
 
@@ -436,8 +507,9 @@ Keep this table as data in `src/main/resources/compat-matrix.yaml`, not in code,
 | C8 | Resource declared in the config and also bundled in the EAR (`*-ds.xml`, `*-jms.xml`) | Warning |
 | C9 | EAR has x86-only native libraries and the host is arm64, and the runtime is not set to `platform: linux/amd64` | Warning on `validate`, error on `up` |
 | C10 | A queue is produced in one container and consumed in another while `messaging.mode: embedded` | Error, with the message "set messaging.mode: broker" |
-| C11 | JDBC driver JAR bytecode higher than the runtime's Java version (for example ojdbc11 on Java 8) | Error, with the message "add an overrides.java8 entry" |
+| C11 | Bytecode of a JDBC driver, module JAR or RAR higher than the runtime's Java version (for example ojdbc11 on Java 8) | Error; for a driver with the message "add an overrides.java8 entry" |
 | C12 | JDBC URL host is `localhost` or `127.0.0.1` | Warning: inside a container this is the container itself; suggest `host.docker.internal` |
+| C14 | An EAR depends on a module, a RAR or another deployment that its runtime does not have. Not checked for a runtime with its own `image` | Warning |
 | C13 | Sum of container memory limits above 80% of Docker's total memory (`docker info`) | Warning |
 
 ## Container planning
@@ -450,7 +522,7 @@ The planner turns the validated config plus the EAR reports into a `StackPlan`: 
 | --- | --- |
 | Name | `wf-<runtime name>`, e.g. `wf-wf33-j17` |
 | Services | Every service whose `runtime` is this runtime, sorted by name |
-| Profile | Runtime's `profile`, forced to `standalone-full.xml` if any of its services declares JMS or `messaging.mode` is `broker` |
+| Profile | Runtime's `profile`, forced to `standalone-full.xml` if any of its services declares JMS, it has resource adapters, or `messaging.mode` is `broker` |
 | Image | See *Image generation* |
 | Platform | `auto` = host architecture; `linux/amd64` only if the runtime sets it |
 | Datasources | Union of its services' datasources; identical definitions merged, conflicts fail (C5) |
@@ -716,7 +788,7 @@ The tool must behave the same on five host types: Windows with Docker Desktop (W
 | X1 | All paths built with `java.nio.file.Path`, never by joining strings with `/` | Code review rule; tests run on Windows CI |
 | X2 | Paths inside containers are always POSIX (`/opt/jboss/...`) | Separate `ContainerPath` type or plain strings, never `Path` |
 | X3 | Every generated file is written with `\n` line endings and UTF-8, regardless of host | One `GeneratedFileWriter` used everywhere; test asserts no `\r` |
-| X4 | Templates are stored with LF in git | `.gitattributes`: `*.peb text eol=lf`, `*.cli text eol=lf`, `*.sh text eol=lf` |
+| X4 | Templates are stored with LF in git | `.gitattributes`: `* text=auto eol=lf`, so golden files and Dockerfiles are covered too |
 | X5 | No reliance on file permissions from the host | Dockerfiles set permissions explicitly (`chmod`, `--chown`) |
 | X6 | Local repository found correctly on each OS | `user.home` + settings.xml; `plan` prints the path |
 | X7 | Platform detected from Docker, not from the JVM | `docker info --format '{{.Architecture}}'` mapped to `linux/amd64` or `linux/arm64` |
@@ -1082,3 +1154,21 @@ Where the code settles or departs from the text above.
 - **PostgreSQL's `ready`** is `pg_isready -h localhost`. Without `-h`, it succeeds during the first start, before the database accepts connections from outside.
 - **`down`** first runs `docker compose rm --stop --force --volumes`, which removes only nameless volumes. The `postgres` image creates one on each start, and `down` alone leaves it behind.
 - **Old `plan.json` files** have no components; they are read as an empty list.
+
+### Environment variables in values (2026-12-23)
+
+- **One place:** `EnvironmentReferences` checks and fills in every `${env:NAME}` before the schema check. Before, only repositories, `localRepository` and mounted paths did so, each on its own.
+- **Order:** variables first, then the schema, then `${component:...}`. A bad value is therefore reported like one written in the file, with the variable's name and without the value.
+- **When a value cannot be filled in,** the rules that link several parts of the config are not checked until it is fixed.
+
+### Modules, resource adapters, WAR files, templates (2026-12-23)
+
+- **Profile:** a runtime with resource adapters gets `standalone-full.xml`. In `standalone.xml`, applications do not see the JMS API, so a message-driven bean fails to deploy even if its broker is elsewhere.
+- **Modules** are plain folders with a `module.xml` (schema 1.3, which all supported versions read). Changing a JAR builds a new image, as with drivers.
+- **RARs** are in the image next to the applications' folder, so `up --dev` and `redeploy` leave them alone. `status` prints them below the table, and a failed one makes the stack unhealthy.
+- **C14** uses `stock-modules.txt`: the modules of one release of each major version from 10 to 42. `java.*` and `jdk.*` count as present from WildFly 14 on. It is a warning only, because feature packs and `cli` lines can add modules.
+- **C7 and C10** skip message-driven beans that an adapter serves, because their destination is then a name at the broker.
+- **Names built at runtime** are only reported by `inspect`. A warning in `validate` would be there on every run, with nothing to fix.
+- **Latest release:** a missing file is skipped, but a failed download is still an error, so a Nexus problem cannot select an older version.
+- **WAR names** have no version, so the context root is the same for each version. `plan.json` still calls the field `earName`.
+- **Tested with ActiveMQ** (5.16 for `javax`, 6.1 for `jakarta`), in `ExternalJmsIT`. IBM MQ was not tried: its container needs a licence that the user must accept.
