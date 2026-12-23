@@ -56,6 +56,15 @@
         "debug": { "$ref": "#/$defs/port" }
       }
     },
+    "proxy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["port"],
+      "properties": {
+        "port": { "$ref": "#/$defs/port" },
+        "image": { "type": "string", "pattern": "^\\S+$" }
+      }
+    },
     "managementConsole": {
       "type": "object",
       "additionalProperties": false,

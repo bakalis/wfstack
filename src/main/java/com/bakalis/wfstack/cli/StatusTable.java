@@ -67,6 +67,10 @@ final class StatusTable {
                   .map(port -> ", localhost:" + port.hostPort())
                   .collect(Collectors.joining()));
     }
+    if (plan.proxy() != null) {
+      console.println("Proxy: " + status.proxy());
+      printRoutes(console, plan);
+    }
     printConsoles(console, plan);
     for (ContainerStatus container : status.containers()) {
       for (DatasourceStatus datasource : container.datasources()) {
@@ -74,6 +78,19 @@ final class StatusTable {
           console.warn(datasource.name() + " cannot connect: " + datasource.failure());
         }
       }
+    }
+  }
+
+  /** The address of each service behind the proxy. */
+  static void printRoutes(Console console, StackPlan plan) {
+    for (var route : plan.routes()) {
+      console.println(
+          "  "
+              + plan.proxy().url(route.path())
+              + " goes to "
+              + route.service()
+              + " on "
+              + route.container());
     }
   }
 

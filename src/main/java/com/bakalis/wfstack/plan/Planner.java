@@ -121,6 +121,7 @@ public final class Planner {
         .forEach((name, component) ->
             components.add(
                 ComponentType.of(component).plan(name, component, loaded.config(), loaded.file())));
+    var proxy = loaded.config().proxy();
     return new StackPlan(
         LoadedConfig.projectName(loaded.file()),
         used(
@@ -135,6 +136,7 @@ public final class Planner {
                 .filter(mount -> !mount.path())
                 .map(MountPlan::source)),
         List.copyOf(components),
+        proxy == null ? null : new ProxyPlan(proxy.port(), proxy.image()),
         List.copyOf(containers));
   }
 

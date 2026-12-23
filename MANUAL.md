@@ -9,6 +9,7 @@ For installing and a first run, see [README.md](README.md).
 - [Secrets and the .env file](#secrets-and-the-env-file)
 - [Where artifacts come from](#where-artifacts-come-from)
 - [Ports, addresses and the admin console](#ports-addresses-and-the-admin-console)
+- [One address for all services](#one-address-for-all-services)
 - [Networks and volumes](#networks-and-volumes)
 - [Server modules](#server-modules)
 - [Resource adapters and external JMS](#resource-adapters-and-external-jms)
@@ -86,7 +87,7 @@ Use a separate `--work-dir` for each config file if you keep several in one fold
 | `generate` | Writes `.wfstack/build/`, including a `docker-compose.yml` you can run yourself |
 | `up` | `--dev`: debug ports. `--locked`: only what the lock file lists. `--no-build`: fail if an image is missing |
 | `status` | Tests the datasources too |
-| `logs <name>` | Of a service, component or container. `-f` keeps printing. Services on one runtime share a log |
+| `logs <name>` | Of a service, component, container or the `proxy`. `-f` keeps printing. Services on one runtime share a log |
 | `redeploy <service>` | Replaces the EAR or WAR only. `--locked` is available too |
 | `down` | `--volumes` also deletes the stack's volumes and the data in them |
 
@@ -203,6 +204,7 @@ services:
 | `localRepository` | `auto` | `auto` takes it from `settings.xml`, else `~/.m2/repository` |
 | `startupTimeout` | `300` | Seconds to wait for the servers |
 | `ports` | 8080, 9990, 8787 | Ports of the first container |
+| `proxy` | none | See [One address for all services](#one-address-for-all-services) |
 | `managementConsole` | off | The admin console and its login |
 | `environment` | none | Variables for every container |
 | `networks`, `volumes` | none | See [Networks and volumes](#networks-and-volumes) |
@@ -356,6 +358,24 @@ A new runtime can therefore move the ports of others. `status` always shows the 
 - **From one container to another:** use its name and WildFly's own port, such as
   `http://wf-wf33-j17:8080/orders`.
 
+## One address for all services
+
+    proxy:
+      port: 8000
+
+This starts an nginx that sends each request to the right WildFly by its path. If `orders` has the
+context root `/orders`, it is at `http://localhost:8000/orders`, whichever runtime it is on. `plan` and
+`status` list all addresses.
+
+- The ports of the WildFly servers stay open too. Admin consoles and remote EJB calls do not go
+  through the proxy.
+- No two services may have the same context root then, also not on different runtimes (check C15).
+- After a `redeploy` that changes a context root, the proxy uses the new path at once.
+- `image` chooses another nginx image, for example from your own registry. The default is
+  `nginx:1.30-alpine`.
+- There is no HTTPS. The settings are in `.wfstack/build/proxy/nginx.conf`; changes there are
+  overwritten.
+
 ## Networks and volumes
 
 **Networks.** All containers of a stack can always reach each other. Declare a network to connect them
@@ -503,6 +523,7 @@ Errors stop `up`. Warnings do not.
 | C12 | Warning: a database URL points to `localhost` | Use `host.docker.internal` |
 | C13 | Warning: the containers may need more memory than Docker has | Lower the limits, or give Docker more |
 | C14 | Warning: an application depends on a module, RAR or deployment that its runtime does not have | Declare it under `modules` or `resourceAdapters` |
+| C15 | Two services on different runtimes use the same context root, and there is a `proxy` | Change one context root, or remove `proxy` |
 
 Conflicting datasources, queues or variables on one runtime are reported without a code.
 
@@ -514,6 +535,8 @@ Conflicting datasources, queues or variables on one runtime are reported without
 | "environment variable X is not set" | Set it in the shell or in `.env` next to the config |
 | "no .ear file for ..." | Nexus lists versions without that file. wfstack uses the next lower one; if none has it, check `artifact` and `type` |
 | "environment variable X is empty" | A login is empty. Set it in the shell or in `.env` |
+| The proxy answers "No service has this path" | The path is not below a context root. `wfstack status` lists them |
+| The proxy answers 502 | That WildFly is not running or still starting |
 | "Port 8080 ... is already in use" | Stop the program it names, or change `ports` |
 | "dependency failed to start ... is unhealthy" | The `ready` command of a component did not succeed in time. See `wfstack logs <component>` |
 | "The external network ... does not exist" | Start the project that owns it, or run the command in the message |

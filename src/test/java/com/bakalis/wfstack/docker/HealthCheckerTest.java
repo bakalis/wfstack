@@ -37,6 +37,7 @@ class HealthCheckerTest {
           List.of(),
           List.of(),
           List.of(),
+          null,
           List.of(
               new ContainerPlan(
                   "wf-a",
@@ -200,7 +201,8 @@ class HealthCheckerTest {
     container(state, health);
 
     var status =
-        checker.check(new StackPlan("p", List.of(), List.of(), List.of(component), List.of()));
+        checker.check(
+            new StackPlan("p", List.of(), List.of(), List.of(component), null, List.of()));
 
     assertThat(status.components().getFirst().state()).isEqualTo(expected);
     assertThat(status.isHealthy()).isEqualTo(expected.equals("OK"));

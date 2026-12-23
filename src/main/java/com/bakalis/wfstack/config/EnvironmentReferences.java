@@ -45,6 +45,7 @@ final class EnvironmentReferences {
               "|",
               "/startupTimeout",
               "/ports/[^/]+",
+              "/proxy/port",
               "/runtimes/[^/]+/java",
               "/components/[^/]+/port",
               "/(services/[^/]+/datasources|datasourceTemplates)/[^/]+/(xa|pool/(min|max))",

@@ -66,7 +66,14 @@ final class Renderer {
       return Map.of(
           "cli", filter(input -> CliEscaper.quote((String) input)),
           "cliList", filter(input -> CliEscaper.quoteAll((List<?>) input)),
-          "cliLine", filter(input -> CliEscaper.expressions((String) input)));
+          "cliLine", filter(input -> CliEscaper.expressions((String) input)),
+          "nginx", filter(input -> nginx((String) input)),
+          "nginxFolder", filter(input -> nginx(input + "/")));
+    }
+
+    /** Context roots come from the EARs, so they must not be able to end the string. */
+    private static String nginx(String text) {
+      return '"' + text.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
     }
 
     private static Filter filter(UnaryOperator<Object> function) {

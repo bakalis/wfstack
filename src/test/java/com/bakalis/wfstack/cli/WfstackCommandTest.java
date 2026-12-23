@@ -485,4 +485,40 @@ class WfstackCommandTest {
     assertThat(run("logs", "nope", "--file", file, "--work-dir", work)).isEqualTo(1);
     assertThat(err.toString()).contains("there is wf-wf10, orders");
   }
+
+  @Test
+  void theProxyFollowsTheContextRoots() throws Exception {
+    String[] up = onWildfly10("up");
+    Path file = folder.resolve("wildfly-stack.yaml");
+    int port = freePort();
+    Files.writeString(file, Files.readString(file) + "proxy: { port: %d }\n".formatted(port));
+
+    assertThat(run(onWildfly10("plan"))).isZero();
+    assertThat(out.toString()).contains("Proxy: nginx:1.30-alpine");
+    // The fake Docker does not list the proxy.
+    assertThat(run(up)).isEqualTo(3);
+    assertThat(out.toString()).contains("Proxy: not created");
+    String work = folder.resolve("work").toString();
+    assertThat(run("logs", "proxy", "--file", file.toString(), "--work-dir", work)).isZero();
+    assertThat(commands.getLast()).endsWith("logs --no-log-prefix proxy");
+
+    useVersion("1.11");
+    archive()
+        .nested("new.war", archive().file("a", "a"))
+        .writeTo(folder.resolve("repo/com/acme/orders-ear/1.11/orders-ear-1.11.ear"));
+    assertThat(run(onWildfly10("redeploy", "orders"))).isZero();
+    assertThat(captured)
+        .anyMatch(c -> c.endsWith("proxy/nginx.conf proxy:/etc/nginx/nginx.conf"))
+        .anyMatch(c -> c.endsWith("proxy nginx -s reload"));
+    assertThat(folder.resolve("work/build/proxy/nginx.conf")).content().contains("\"/new/\"");
+    run(up);
+    assertThat(commands).anyMatch(c -> c.endsWith("rm --stop --force wf-wf10 proxy"));
+
+    assertThat(run(onWildfly10("up", "--offline"))).isEqualTo(1);
+    assertThat(err.toString()).contains("nginx:1.30-alpine of the proxy is not on this computer");
+    try (var socket = new ServerSocket(port)) {
+      assertThat(run(up)).isEqualTo(1);
+      assertThat(err.toString()).contains("Port " + port + " for the proxy is already in use");
+    }
+  }
 }

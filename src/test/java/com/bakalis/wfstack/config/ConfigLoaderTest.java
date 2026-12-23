@@ -629,4 +629,20 @@ class ConfigLoaderTest {
     assertThat(loaded.findings()).isEmpty();
     assertThat(loaded.config().service("orders").version()).isNull();
   }
+
+  @Test
+  void readsTheProxyAndKeepsItsNameFree() throws Exception {
+    var config =
+        loadWith(Map.of("DB_USER", "8000"), "proxy: { port: '${env:DB_USER}' }\n" + VALID).config();
+    assertThat(config.proxy()).isEqualTo(new StackConfig.Proxy(8000, "nginx:1.30-alpine"));
+    assertThat(load(VALID).config().proxy()).isNull();
+
+    String taken = VALID.replace("name: billing", "name: proxy");
+    assertThat(load(taken).findings()).isEmpty();
+    String both =
+        "proxy: { port: 1 }\ncomponents: { proxy: { type: container, image: a } }\n" + taken;
+    assertThat(load(both).findings())
+        .hasSize(2)
+        .allSatisfy(f -> assertThat(f.message()).contains("taken by the proxy"));
+  }
 }

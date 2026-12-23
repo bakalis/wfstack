@@ -5,6 +5,7 @@ import com.bakalis.wfstack.generate.BuildLayout.BaseImage;
 import com.bakalis.wfstack.plan.ComponentPlan;
 import com.bakalis.wfstack.plan.ContainerPlan;
 import com.bakalis.wfstack.plan.ContainerPlan.ServicePlan;
+import com.bakalis.wfstack.plan.ProxyPlan;
 import com.bakalis.wfstack.plan.StackPlan;
 import com.bakalis.wfstack.resolve.ResolvedArtifact;
 import com.bakalis.wfstack.util.Hashing;
@@ -103,11 +104,16 @@ public final class BuildFolderWriter {
               container.networks().stream().map(BuildFolderWriter::yaml).toList(),
               container.mounts().stream().map(BuildFolderWriter::mount).toList()));
     }
+    if (plan.proxy() != null) {
+      images.put(ProxyPlan.NAME, writeProxy(writer, plan));
+    }
     String compose =
         renderer.render(
             "compose/docker-compose.yml",
             Map.of(
                 "projectName", plan.projectName(),
+                "proxy", plan.proxy() == null ? List.of() : List.of(plan.proxy()),
+                "proxyImage", images.getOrDefault(ProxyPlan.NAME, ""),
                 "baseImages", baseImages.values(),
                 "networks", resources(plan.networks()),
                 "volumes", resources(plan.volumes()),
@@ -124,6 +130,28 @@ public final class BuildFolderWriter {
     } catch (JsonProcessingException e) {
       throw new IllegalStateException(e);
     }
+  }
+
+  /** Writes the proxy's folder and returns its image name, which changes with the content. */
+  private String writeProxy(GeneratedFileWriter writer, StackPlan plan) {
+    String dockerfile = renderer.render("proxy/Dockerfile", Map.of("image", plan.proxy().image()));
+    String conf = proxyConfig(plan);
+    writer.write(ProxyPlan.NAME + "/Dockerfile", dockerfile);
+    writer.write(ProxyPlan.NAME + "/nginx.conf", conf);
+    return "wfstack/proxy:" + Hashing.sha256(dockerfile + "\n" + conf).substring(0, 12);
+  }
+
+  private String proxyConfig(StackPlan plan) {
+    var routes = plan.routes();
+    boolean hasRoot = routes.stream().anyMatch(route -> route.path().equals("/"));
+    return renderer.render("proxy/nginx.conf", Map.of("routes", routes, "hasRoot", hasRoot));
+  }
+
+  /** Writes the routes of a changed plan, for a proxy that is running. */
+  public Path updateProxy(StackPlan plan) {
+    Path file = folder.resolve(ProxyPlan.NAME).resolve("nginx.conf");
+    writeText(file, proxyConfig(plan));
+    return file;
   }
 
   /** Records what is running after a change to a running container. */

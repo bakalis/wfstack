@@ -22,6 +22,7 @@ public record StackConfig(
     Integer startupTimeout,
     Ports ports,
     ManagementConsole managementConsole,
+    Proxy proxy,
     Messaging messaging,
     WildflyDistribution wildflyDistribution,
     Map<String, String> environment,
@@ -51,6 +52,13 @@ public record StackConfig(
     drivers = Objects.requireNonNullElse(drivers, Map.of());
     modules = Objects.requireNonNullElse(modules, Map.of());
     resourceAdapters = Objects.requireNonNullElse(resourceAdapters, Map.of());
+  }
+
+  /** One address for all services; null in the config when there is none. */
+  public record Proxy(int port, String image) {
+    public Proxy {
+      image = Objects.requireNonNullElse(image, "nginx:1.30-alpine");
+    }
   }
 
   /** A name without settings, as in "backend:", is a null in YAML. */

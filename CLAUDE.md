@@ -43,6 +43,7 @@ The build spec is `docs/DESIGN.md`. Read the relevant section before changing a 
 - Server modules, resource adapters (external JMS), WAR services, datasource templates and check C14:
   done 2026-12-23, tested with `ExternalJmsIT` (ActiveMQ on WildFly 10, 23, 42) on Apple Silicon. Not
   tried with IBM MQ.
+- `proxy` (nginx, routes by context root): done 2026-12-23, tested with `ExternalJmsIT` on Apple Silicon.
 - Milestones 7 and 8 (shared Artemis broker, Kafka) are planned in `docs/DESIGN.md`. The user wants
   them, but start only when the user says so.
 

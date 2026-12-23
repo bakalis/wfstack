@@ -3,8 +3,9 @@ package com.bakalis.wfstack.docker;
 import java.util.List;
 import java.util.stream.Stream;
 
-/** What is running, as found by the checks. */
-public record StackStatus(List<ComponentStatus> components, List<ContainerStatus> containers) {
+/** What is running, as found by the checks. The proxy's state is null when there is none. */
+public record StackStatus(
+    List<ComponentStatus> components, String proxy, List<ContainerStatus> containers) {
   static final String OK = "OK";
 
   /** The state is "running" when the server is up, else what is wrong with it. */
@@ -30,7 +31,8 @@ public record StackStatus(List<ComponentStatus> components, List<ContainerStatus
 
   /** A failing datasource does not count: its database may simply be down. */
   public boolean isHealthy() {
-    return components.stream().allMatch(component -> component.state().equals(OK))
+    return (proxy == null || proxy.equals(OK))
+        && components.stream().allMatch(component -> component.state().equals(OK))
         && containers.stream()
             .allMatch(container ->
                 container.isRunning()

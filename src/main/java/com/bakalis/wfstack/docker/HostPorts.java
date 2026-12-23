@@ -39,6 +39,9 @@ public final class HostPorts {
         .forEach(component ->
             published.put(
                 component.name(), component.ports().stream().map(PortPlan::hostPort).toList()));
+    if (plan.proxy() != null) {
+      published.put("the proxy", List.of(plan.proxy().port()));
+    }
     published.forEach((name, ports) -> {
       for (int port : ports) {
         if (!seen.add(port)) {
@@ -58,7 +61,7 @@ public final class HostPorts {
     if (!problems.isEmpty()) {
       throw new WfstackException(
           String.join("\n", problems)
-              + "\nChange ports: or publish: in the config, or stop what uses them."
+              + "\nChange ports:, publish: or proxy: in the config, or stop what uses them."
               + windowsHint());
     }
   }

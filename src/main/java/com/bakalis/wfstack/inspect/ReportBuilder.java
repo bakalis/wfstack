@@ -108,7 +108,9 @@ final class ReportBuilder {
     }
     // WildFly serves ROOT.war at the top.
     root = root.equals("ROOT") ? "/" : root;
-    contextRoots.add(new ContextRoot(root.startsWith("/") ? root : "/" + root, path));
+    // One form for each path, so that they can be compared.
+    root = "/" + root.replaceFirst("^/+", "").replaceFirst("/+$", "");
+    contextRoots.add(new ContextRoot(root, path));
   }
 
   void consumed(String name, DestinationType type, String adapter, String location) {

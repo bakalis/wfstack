@@ -7,10 +7,12 @@ import com.bakalis.wfstack.docker.HostPorts;
 import com.bakalis.wfstack.generate.BuildFolderWriter;
 import com.bakalis.wfstack.generate.BuildLayout;
 import com.bakalis.wfstack.plan.ContainerPlan;
+import com.bakalis.wfstack.plan.ProxyPlan;
 import com.bakalis.wfstack.plan.StackPlan;
 import com.bakalis.wfstack.plan.StackPlan.ResourcePlan;
 import com.bakalis.wfstack.util.WfstackException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -46,7 +48,7 @@ final class UpCommand implements Callable<Integer> {
     requireExternal("network", layout.plan().networks(), docker::networkExists);
     requireExternal("volume", layout.plan().volumes(), docker::volumeExists);
     if (root.isOffline()) {
-      requireImages(docker, layout.plan());
+      requireImages(docker, layout);
     }
     HostPorts.requireFree(layout.plan(), docker, project);
     build(docker, project, layout);
@@ -77,16 +79,20 @@ final class UpCommand implements Callable<Integer> {
   }
 
   /** Without this, Compose would try to download them. */
-  private static void requireImages(DockerCli docker, StackPlan plan) {
-    for (var component : plan.components()) {
-      if (!docker.imageExists(component.image())) {
-        throw new WfstackException(
-            "The image "
-                + component.image()
-                + " of "
-                + component.name()
-                + " is not on this computer, and --offline is set");
-      }
+  private static void requireImages(DockerCli docker, BuildLayout layout) {
+    for (var component : layout.plan().components()) {
+      requireImage(docker, component.image(), component.name());
+    }
+    var proxy = layout.plan().proxy();
+    if (proxy != null && !docker.imageExists(layout.images().get(ProxyPlan.NAME))) {
+      requireImage(docker, proxy.image(), "the proxy");
+    }
+  }
+
+  private static void requireImage(DockerCli docker, String image, String user) {
+    if (!docker.imageExists(image)) {
+      throw new WfstackException(
+          "The image " + image + " of " + user + " is not on this computer, and --offline is set");
     }
   }
 
@@ -112,10 +118,14 @@ final class UpCommand implements Callable<Integer> {
     var folder = new BuildFolderWriter(config.workDir);
     List<String> modified = folder.modifiedContainers();
     List<String> outdated =
-        plan.containers().stream()
-            .map(ContainerPlan::name)
-            .filter(name -> dev || modified.contains(name))
-            .toList();
+        new ArrayList<>(
+            plan.containers().stream()
+                .map(ContainerPlan::name)
+                .filter(name -> dev || modified.contains(name))
+                .toList());
+    if (plan.proxy() != null && modified.contains(ProxyPlan.NAME)) {
+      outdated.add(ProxyPlan.NAME);
+    }
     if (!outdated.isEmpty()) {
       docker.composeRemove(project, outdated);
     }

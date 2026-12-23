@@ -6,6 +6,7 @@ import com.bakalis.wfstack.config.StackConfig.Datasource;
 import com.bakalis.wfstack.config.StackConfig.Destination;
 import com.bakalis.wfstack.config.StackConfig.Service;
 import com.bakalis.wfstack.plan.ComponentType;
+import com.bakalis.wfstack.plan.ProxyPlan;
 import com.bakalis.wfstack.util.Urls;
 import com.bakalis.wfstack.util.WfstackException;
 import com.fasterxml.jackson.core.JsonPointer;
@@ -78,6 +79,7 @@ final class ConfigRules {
     }
     config.runtimes().forEach(this::runtime);
     config.components().forEach(this::component);
+    proxy();
     config.modules().forEach(this::module);
     config.resourceAdapters().forEach(this::resourceAdapter);
     return List.copyOf(findings);
@@ -245,6 +247,22 @@ final class ConfigRules {
           Level.WARNING,
           JsonPointer.compile(at),
           "looks like a secret written as a literal value; use ${env:NAME}");
+    }
+  }
+
+  /** The proxy's container and its log need a name of their own. */
+  private void proxy() {
+    if (config.proxy() == null) {
+      return;
+    }
+    String taken = "with proxy: set, this name is taken by the proxy";
+    if (config.components().containsKey(ProxyPlan.NAME)) {
+      error("/components/" + ProxyPlan.NAME, taken);
+    }
+    for (int i = 0; i < config.services().size(); i++) {
+      if (config.services().get(i).name().equals(ProxyPlan.NAME)) {
+        error("/services/" + i + "/name", taken);
+      }
     }
   }
 

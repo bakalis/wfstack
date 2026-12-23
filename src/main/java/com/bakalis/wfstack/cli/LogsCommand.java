@@ -2,6 +2,7 @@ package com.bakalis.wfstack.cli;
 
 import com.bakalis.wfstack.plan.ComponentPlan;
 import com.bakalis.wfstack.plan.ContainerPlan;
+import com.bakalis.wfstack.plan.ProxyPlan;
 import com.bakalis.wfstack.plan.StackPlan;
 import com.bakalis.wfstack.util.WfstackException;
 import java.nio.file.Path;
@@ -14,7 +15,9 @@ import picocli.CommandLine.Parameters;
 import picocli.CommandLine.ParentCommand;
 
 /** Unlike the other commands, -f means --follow here, so --file has no short form. */
-@Command(name = "logs", description = "Show the log of a service, component or container.")
+@Command(
+    name = "logs",
+    description = "Show the log of a service, component, container or the proxy.")
 final class LogsCommand implements Callable<Integer> {
   @ParentCommand WfstackCommand root;
 
@@ -57,7 +60,11 @@ final class LogsCommand implements Callable<Integer> {
         return container.name();
       }
     }
-    List<String> components = plan.components().stream().map(ComponentPlan::name).toList();
+    List<String> components =
+        Stream.concat(
+                plan.components().stream().map(ComponentPlan::name),
+                Stream.ofNullable(plan.proxy()).map(proxy -> ProxyPlan.NAME))
+            .toList();
     if (components.contains(target)) {
       return target;
     }

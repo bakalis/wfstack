@@ -10,10 +10,13 @@ import com.bakalis.wfstack.util.ProcessRunner;
 import com.bakalis.wfstack.util.SystemProcessRunner;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
+import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse.BodyHandlers;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -38,6 +41,7 @@ class ExternalJmsIT {
           new Server("c42", "42.0.0.Final", 21, "jakarta", "6.1.6"));
 
   private static final int HTTP = 28080;
+  private static final int PROXY = 28090;
 
   /** Sends a message and shows what the bean has received, and a class from the module. */
   private static final String PAGE =
@@ -59,6 +63,19 @@ class ExternalJmsIT {
       out.print("received=" + System.getProperty("it.message") + " module="
           + Thread.currentThread().getContextClassLoader().loadClass("it.Marker").getName());
       %%>\
+      """;
+
+  private static final String SIZE_PAGE =
+      """
+      <%@ page import="java.io.InputStream" %><%
+      InputStream in = request.getInputStream();
+      byte[] buffer = new byte[65536];
+      long size = 0;
+      for (int n = in.read(buffer); n >= 0; n = in.read(buffer)) {
+        size += n;
+      }
+      out.print("upgrade=" + request.getHeader("Upgrade") + " size=" + size + " " + request.getRequestURI() + "?" + request.getQueryString());
+      %>\
       """;
 
   private record Server(String name, String wildfly, int java, String ee, String activemq) {}
@@ -149,6 +166,10 @@ class ExternalJmsIT {
   }
 
   private void writeWar(Server server, String page) throws Exception {
+    writeWar(server, page, "/it-" + server.name());
+  }
+
+  private void writeWar(Server server, String page, String contextRoot) throws Exception {
     String name = "it-" + server.name();
     Path file = folder.resolve("repo/it/" + name + "/1/" + name + "-1.war");
     Files.createDirectories(file.getParent());
@@ -157,6 +178,10 @@ class ExternalJmsIT {
             "META-INF/MANIFEST.MF",
             "Manifest-Version: 1.0\nDependencies: it.module, deployment.it-mq.rar\n")
         .file("index.jsp", page)
+        .file("size.jsp", SIZE_PAGE)
+        .file(
+            "WEB-INF/jboss-web.xml",
+            "<jboss-web><context-root>" + contextRoot + "</context-root></jboss-web>")
         .file("WEB-INF/classes/it/Receiver.class", bean(server.ee(), "IT." + server.name()))
         .writeTo(file);
   }
@@ -174,6 +199,7 @@ class ExternalJmsIT {
             localRepository: repo
             nexus: { repositories: ['https://repo1.maven.org/maven2/'] }
             ports: { http: %d, management: 29990, debug: 38787 }
+            proxy: { port: %d }
             components:
               broker:
                 type: container
@@ -184,7 +210,7 @@ class ExternalJmsIT {
               marker: { name: it.module, jars: [./marker.jar] }
             resourceAdapters:
             """
-                .formatted(HTTP));
+                .formatted(HTTP, PROXY));
     for (Server server : SERVERS) {
       text.append(
           """
@@ -245,6 +271,8 @@ class ExternalJmsIT {
     }
 
     writeWar(SERVERS.getFirst(), "second");
+    checkProxy();
+
     // The adapter and the module are in the image, also when the applications are not.
     assertThat(wfstack(0, "up", "--dev")).contains("Resource adapter c42 in wf-c42: OK");
     assertThat(get(HTTP, "/it-a10/")).isEqualTo("second");
@@ -252,5 +280,71 @@ class ExternalJmsIT {
     writeWar(SERVERS.getFirst(), "third");
     wfstack(0, "redeploy", "a10");
     assertThat(get(HTTP, "/it-a10/")).isEqualTo("third");
+    // Its server was replaced by `up --dev`, and the proxy was not.
+    assertThat(get(PROXY, "/it-a10/")).isEqualTo("third");
+
+    writeWar(SERVERS.getFirst(), "moved", "/moved/here");
+    wfstack(0, "redeploy", "a10");
+    assertThat(getWhenReloaded("/moved/here/")).isEqualTo("moved");
+    assertThat(get(PROXY, "/it-a10/")).startsWith("No service has this path");
+    assertThat(wfstack(0, "up"))
+        .contains("Proxy: OK", "http://localhost:28090/moved/here goes to a10 on wf-a10");
+    assertThat(get(PROXY, "/moved/here/")).isEqualTo("moved");
+  }
+
+  /** nginx answers with the old routes for a moment after it is told to reload. */
+  private static String getWhenReloaded(String path) throws Exception {
+    String body = get(PROXY, path);
+    for (int i = 0; i < 20 && body.startsWith("No service"); i++) {
+      Thread.sleep(100);
+      body = get(PROXY, path);
+    }
+    return body;
+  }
+
+  /** Java's client does not allow these headers. The page tells which ones reached WildFly. */
+  private static String webSocketRequest(String path) throws Exception {
+    try (var socket = new Socket("localhost", PROXY)) {
+      socket.setSoTimeout(10_000);
+      String request =
+          "GET "
+              + path
+              + " HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: WebSocket\r\n\r\n";
+      socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+      var answer = new StringBuilder();
+      var in = socket.getInputStream();
+      while (answer.indexOf("size=") < 0) {
+        int next = in.read();
+        if (next < 0) {
+          break;
+        }
+        answer.append((char) next);
+      }
+      return answer.append((char) in.read()).toString();
+    }
+  }
+
+  private void checkProxy() throws Exception {
+    assertThat(get(PROXY, "/")).startsWith("No service has this path");
+    assertThat(webSocketRequest("/it-a10/size.jsp")).contains("upgrade=websocket size=0");
+    assertThat(get(PROXY, "/it-a10x/")).startsWith("No service has this path");
+    try (var http = HttpClient.newHttpClient()) {
+      for (Server server : SERVERS) {
+        String name = server.name();
+        String root = "http://localhost:" + PROXY + "/it-" + name;
+        assertThat(get(PROXY, "/it-" + name + "/"))
+            .isEqualTo("received=from " + name + " module=it.Marker");
+        var redirect =
+            http.send(HttpRequest.newBuilder(URI.create(root)).build(), BodyHandlers.ofString());
+        assertThat(redirect.headers().firstValue("Location")).hasValue(root + "/");
+        // Larger than nginx accepts by default, and with a path that must not be decoded.
+        var upload =
+            HttpRequest.newBuilder(URI.create(root + "/size.jsp;v=a%2Fb?q=%20x"))
+                .POST(BodyPublishers.ofByteArray(new byte[5_000_000]))
+                .build();
+        assertThat(http.send(upload, BodyHandlers.ofString()).body().strip())
+            .isEqualTo("upgrade=null size=5000000 /it-" + name + "/size.jsp;v=a%2Fb?q=%20x");
+      }
+    }
   }
 }

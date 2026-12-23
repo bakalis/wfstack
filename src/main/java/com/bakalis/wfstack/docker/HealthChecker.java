@@ -8,6 +8,7 @@ import com.bakalis.wfstack.docker.StackStatus.DatasourceStatus;
 import com.bakalis.wfstack.docker.StackStatus.DeploymentStatus;
 import com.bakalis.wfstack.plan.ComponentPlan;
 import com.bakalis.wfstack.plan.ContainerPlan;
+import com.bakalis.wfstack.plan.ProxyPlan;
 import com.bakalis.wfstack.plan.StackPlan;
 import com.bakalis.wfstack.util.WfstackException;
 import java.time.Duration;
@@ -68,7 +69,15 @@ public final class HealthChecker {
         plan.components().stream()
             .map(c -> new ComponentStatus(c.name(), state(c, states.get(c.name()))))
             .toList(),
+        plan.proxy() == null ? null : proxyState(states.get(ProxyPlan.NAME)),
         plan.containers().stream().map(c -> check(c, states.get(c.name()))).toList());
+  }
+
+  private static String proxyState(ContainerState state) {
+    if (state == null) {
+      return "not created";
+    }
+    return state.isRunning() ? StackStatus.OK : state.state();
   }
 
   private static String state(ComponentPlan component, ContainerState state) {

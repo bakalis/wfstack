@@ -35,6 +35,10 @@ final class PlanCommand implements Callable<Integer> {
     console.println("");
     containers.forEach(container -> details(console, container));
     planned.plan().components().forEach(component -> details(console, component));
+    if (planned.plan().proxy() != null) {
+      console.println("Proxy: " + planned.plan().proxy().image());
+      StatusTable.printRoutes(console, planned.plan());
+    }
     StatusTable.printConsoles(console, planned.plan());
     int memory =
         containers.stream().mapToInt(ContainerPlan::memoryMegabytes).sum()

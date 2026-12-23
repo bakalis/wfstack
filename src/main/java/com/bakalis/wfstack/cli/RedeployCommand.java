@@ -2,11 +2,13 @@ package com.bakalis.wfstack.cli;
 
 import com.bakalis.wfstack.config.LoadedConfig;
 import com.bakalis.wfstack.docker.Deployer;
+import com.bakalis.wfstack.docker.DockerCli;
 import com.bakalis.wfstack.docker.HealthChecker;
 import com.bakalis.wfstack.generate.BuildFolderWriter;
 import com.bakalis.wfstack.plan.ContainerPlan;
 import com.bakalis.wfstack.plan.ContainerPlan.ServicePlan;
 import com.bakalis.wfstack.plan.Planner;
+import com.bakalis.wfstack.plan.ProxyPlan;
 import com.bakalis.wfstack.plan.StackPlan;
 import com.bakalis.wfstack.resolve.LockFile;
 import com.bakalis.wfstack.util.WfstackException;
@@ -83,13 +85,15 @@ final class RedeployCommand implements Callable<Integer> {
     ContainerPlan changed =
         container.withServices(
             container.services().stream().map(s -> s == old ? replacement : s).toList());
-    folder.updatePlan(
+    StackPlan updated =
         stack
             .plan()
             .withContainers(
-                stack.plan().containers().stream()
-                    .map(c -> c == container ? changed : c)
-                    .toList()));
+                stack.plan().containers().stream().map(c -> c == container ? changed : c).toList());
+    folder.updatePlan(updated);
+    if (updated.proxy() != null && !updated.routes().equals(stack.plan().routes())) {
+      updateProxy(docker, stack.project(), folder, updated);
+    }
     if (failure != null) {
       console.error(service + " was not deployed: " + failure);
       return 1;
@@ -101,6 +105,22 @@ final class RedeployCommand implements Callable<Integer> {
     var status = checker.check(plan);
     StatusTable.print(console, plan, status);
     return status.isHealthy() ? 0 : 1;
+  }
+
+  /** The new version has other context roots than the old one. */
+  private void updateProxy(
+      DockerCli docker, DockerCli.Project project, BuildFolderWriter folder, StackPlan plan) {
+    folder.markModified(ProxyPlan.NAME);
+    try {
+      docker.copyInto(project, folder.updateProxy(plan), ProxyPlan.NAME, "/etc/nginx/nginx.conf");
+      var result = docker.execAsRoot(project, ProxyPlan.NAME, List.of("nginx", "-s", "reload"));
+      if (result.exitCode() != 0) {
+        throw new WfstackException(result.stderr().strip());
+      }
+    } catch (WfstackException e) {
+      root.console()
+          .warn("The proxy does not know the new paths; run `up`. Reason: " + e.getMessage());
+    }
   }
 
   private ContainerPlan container(LoadedConfig loaded, StackPlan plan) {

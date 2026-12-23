@@ -632,4 +632,58 @@ class GenerationTest {
     assertThatThrownBy(() -> resolver.resolveAll(lock))
         .hasMessageContaining("differs from the lock file");
   }
+
+  // --- proxy ---
+
+  @Test
+  void generatesAProxyWithTheRoutesOfAllServices() throws Exception {
+    assertThat(generate().composeFile()).content().doesNotContain("proxy");
+    config = "proxy: { port: 8000, image: 'my/nginx:1' }\n" + config;
+    var layout = generate();
+    Path folder = layout.composeFile().resolveSibling("proxy");
+
+    assertThat(folder.resolve("Dockerfile")).content().contains("FROM my/nginx:1\n");
+    assertThat(layout.plan().routes()).isNotEmpty();
+    for (var route : layout.plan().routes()) {
+      String server = "      set $server " + route.container() + ":8080;\n";
+      assertThat(folder.resolve("nginx.conf"))
+          .content()
+          .contains(
+              "location = \"" + route.path() + "\" {\n" + server,
+              "location \"" + route.path() + "/\" {\n" + server,
+              "return 404");
+    }
+    assertThat(layout.composeFile())
+        .content()
+        .contains(
+            "  proxy:\n    image: " + layout.images().get("proxy") + "\n",
+            "    ports: [\"8000:8080\"]\n");
+    assertThat(new BuildFolderWriter(this.folder.resolve("work")).readPlan("wfstack-stack"))
+        .isEqualTo(layout.plan());
+  }
+
+  @Test
+  void aContextRootCannotAddProxySettings() throws Exception {
+    config = "proxy: { port: 8000 }\n" + config;
+    var plan = generate().plan();
+    var first = plan.containers().getFirst();
+    var service = first.services().getFirst();
+    var hostile =
+        new ContainerPlan.ServicePlan(
+            service.name(),
+            service.version(),
+            service.source(),
+            service.earName(),
+            service.file(),
+            service.sha256(),
+            List.of("/", "/a\" { return 200; } \\"));
+    var changed = plan.withContainers(List.of(first.withServices(List.of(hostile))));
+
+    assertThat(new BuildFolderWriter(folder.resolve("work")).updateProxy(changed))
+        .content()
+        .contains(
+            "    location / {\n      set $server " + first.name(),
+            "location = \"/a\\\" { return 200; } \\\\\" {\n")
+        .doesNotContain("return 404");
+  }
 }

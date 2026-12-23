@@ -329,4 +329,16 @@ class CompatibilityCheckerTest {
     withAdapter("");
     assertThat(findings()).noneSatisfy(f -> assertThat(f).contains("[C10]"));
   }
+
+  @Test
+  void c15OnlyMattersBehindAProxy() throws Exception {
+    ear("two", e -> e.roots = List.of(new ContextRoot("/shop", "a.war")));
+    ear("far", e -> e.roots = List.of(new ContextRoot("/shop", "a.war")));
+    assertThat(findings()).isEmpty();
+    config += "proxy: { port: 8000 }\n";
+    assertThat(findings())
+        .singleElement()
+        .asString()
+        .startsWith("ERROR [C15] far and two both use the context root /shop");
+  }
 }

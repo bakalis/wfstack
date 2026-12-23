@@ -29,7 +29,7 @@ On 23 December 2026, milestones 0 to 6 are built and work with three sample serv
 | 5 | `redeploy`, `logs`, `up --dev`, port check, admin console, app image | The manual smoke test on Windows and on a Mac, with an image built by CI |
 | 6 | Components of type container, component addresses, system properties per service | A database or other component that the real services need |
 
-- **Tests:** 277 unit tests pass. A separate integration test sends a message through ActiveMQ's resource adapter on WildFly 10, 23 and 42. Two others start real WildFly 10, 26 and 42 servers with PostgreSQL. They also cover environment variables, an external network, volumes and a database component.
+- **Tests:** 282 unit tests pass. A separate integration test sends a message through ActiveMQ's resource adapter on WildFly 10, 23 and 42, and reaches all three through the proxy. Two others start real WildFly 10, 26 and 42 servers with PostgreSQL. They also cover environment variables, an external network, volumes and a database component.
 - **Samples:** billing (WildFly 10, Java 8), orders (26, Java 11) and shipping (33, Java 17) run together with a PostgreSQL component, each with its own database connection and queue.
 - **Next:** the user wants a shared broker and room for other kinds, such as Kafka. Components are built; the two brokers are planned in *Shared Artemis broker* and *Kafka broker*.
 - **Biggest open risk:** no real service has run yet. Running `inspect` and `validate` on the real EARs comes before milestone 7.
@@ -339,6 +339,18 @@ services:
 - **WAR files** get a name without the version, because WildFly derives the context root from it. An EAR keeps its versioned file name unless `fileName` is set.
 - **Templates** are merged before the schema check. A datasource's own settings win, also within `pool`. C5 compares the merged result.
 
+**Proxy**
+
+```yaml
+proxy:
+  port: 8000                    # on this computer
+  image: nginx:1.30-alpine      # optional; this is the default
+```
+
+- An nginx container sends each request to the container that has the service, by context root. The path is passed on unchanged.
+- The routes come from the EAR reports, so there is nothing else to configure. The WildFly ports stay published.
+- The name `proxy` cannot be used for a component or service then.
+
 **Validation errors (fail the run)**
 
 - Unknown keys anywhere (catches typos).
@@ -510,6 +522,7 @@ Keep this table as data in `src/main/resources/compat-matrix.yaml`, not in code,
 | C11 | Bytecode of a JDBC driver, module JAR or RAR higher than the runtime's Java version (for example ojdbc11 on Java 8) | Error; for a driver with the message "add an overrides.java8 entry" |
 | C12 | JDBC URL host is `localhost` or `127.0.0.1` | Warning: inside a container this is the container itself; suggest `host.docker.internal` |
 | C14 | An EAR depends on a module, a RAR or another deployment that its runtime does not have. Not checked for a runtime with its own `image` | Warning |
+| C15 | Two services on different runtimes have the same context root, and `proxy` is set | Error |
 | C13 | Sum of container memory limits above 80% of Docker's total memory (`docker info`) | Warning |
 
 ## Container planning
@@ -1174,3 +1187,12 @@ Where the code settles or departs from the text above.
 - **Latest release:** a missing file is skipped, but a failed download is still an error, so a Nexus problem cannot select an older version.
 - **WAR names** have no version, so the context root is the same for each version. `plan.json` still calls the field `earName`.
 - **Tested with ActiveMQ** (5.16 for `javax`, 6.1 for `jakarta`), in `ExternalJmsIT`. IBM MQ was not tried: its container needs a licence that the user must accept.
+
+### Proxy (2026-12-23)
+
+- **Image:** `wfstack/proxy:<hash>` is nginx plus the generated `nginx.conf`. A mounted file would fail on a remote Docker, and Compose does not notice when its content changes.
+- **Names are looked up for each request** with Docker's name server, because `up` can give a WildFly container another address while the proxy keeps running.
+- **`Host`** is passed on with the port, because WildFly builds redirects from it. The `Upgrade` header is passed on for WebSockets only: Java clients offer HTTP/2 with it, and newer WildFly versions then leave out the redirect from `/orders` to `/orders/`.
+- **Context roots** come from the EARs, so they are quoted in `nginx.conf` and cannot add settings to it.
+- **`redeploy`** copies the new `nginx.conf` in and reloads nginx if a context root changed. The next `up` replaces the container.
+- **Not included:** HTTPS, routing by host name, routes to components.

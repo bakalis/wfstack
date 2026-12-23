@@ -96,3 +96,11 @@ services:
       retries: 30
       start_period: 30s
 {% endfor %}
+{% for p in proxy %}
+  proxy:
+    image: {{ proxyImage }}
+    build: { context: ./proxy }
+    container_name: {{ projectName }}-proxy
+    networks: [wfstack]
+    ports: ["{{ p.port }}:8080"]
+{% endfor %}

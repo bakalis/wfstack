@@ -28,7 +28,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * The checks C1 to C14 of the design, except C5 and C6 (one JNDI or queue name with different
+ * The checks C1 to C15 of the design, except C5 and C6 (one JNDI or queue name with different
  * settings), which ConfigRules finds while loading the config.
  */
 public final class CompatibilityChecker {
@@ -100,8 +100,8 @@ public final class CompatibilityChecker {
   // --- what the EARs tell ---
 
   /**
-   * C2, C3, C4, C7 to C10 and C14, for the services that have a report. The host platform is null
-   * when unknown. With strict, an EAR that cannot run on the platform is an error and not a
+   * C2, C3, C4, C7 to C10, C14 and C15, for the services that have a report. The host platform is
+   * null when unknown. With strict, an EAR that cannot run on the platform is an error and not a
    * warning.
    */
   public List<Finding> checkEars(
@@ -147,6 +147,9 @@ public final class CompatibilityChecker {
       bundled(findings, entry, neighbours, location);
     }
     byRuntime.values().forEach(neighbours -> contextRoots(findings, neighbours, loaded));
+    if (loaded.config().proxy() != null) {
+      proxyPaths(findings, entries, loaded);
+    }
     if (loaded.config().messaging().mode() == MessagingMode.EMBEDDED) {
       messagesBetweenContainers(findings, entries, loaded);
     }
@@ -214,6 +217,29 @@ public final class CompatibilityChecker {
                       + root.path()
                       + " on runtime "
                       + entry.service().runtime(),
+                  loaded.locate("/services/" + entry.index())));
+        }
+      }
+    }
+  }
+
+  /** C15: behind the proxy, all runtimes share one address. C4 covers those on one runtime. */
+  private static void proxyPaths(List<Finding> findings, List<Entry> entries, LoadedConfig loaded) {
+    Map<String, Entry> owners = new HashMap<>();
+    for (Entry entry : entries) {
+      for (var root : entry.report().contextRoots()) {
+        Entry owner = owners.putIfAbsent(root.path(), entry);
+        if (owner != null && !owner.service().runtime().equals(entry.service().runtime())) {
+          findings.add(
+              new Finding(
+                  Level.ERROR,
+                  "[C15] "
+                      + entry.service().name()
+                      + " and "
+                      + owner.service().name()
+                      + " both use the context root "
+                      + root.path()
+                      + ", so the proxy cannot tell them apart; change one, or remove proxy:",
                   loaded.locate("/services/" + entry.index())));
         }
       }
