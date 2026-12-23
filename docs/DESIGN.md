@@ -29,7 +29,7 @@ On 23 December 2026, milestones 0 to 6 are built and work with three sample serv
 | 5 | `redeploy`, `logs`, `up --dev`, port check, admin console, app image | The manual smoke test on Windows and on a Mac, with an image built by CI |
 | 6 | Components of type container, component addresses, system properties per service | A database or other component that the real services need |
 
-- **Tests:** 274 unit tests pass. A separate integration test sends a message through ActiveMQ's resource adapter on WildFly 10, 23 and 42. Two others start real WildFly 10, 26 and 42 servers with PostgreSQL. They also cover environment variables, an external network, volumes and a database component.
+- **Tests:** 277 unit tests pass. A separate integration test sends a message through ActiveMQ's resource adapter on WildFly 10, 23 and 42. Two others start real WildFly 10, 26 and 42 servers with PostgreSQL. They also cover environment variables, an external network, volumes and a database component.
 - **Samples:** billing (WildFly 10, Java 8), orders (26, Java 11) and shipping (33, Java 17) run together with a PostgreSQL component, each with its own database connection and queue.
 - **Next:** the user wants a shared broker and room for other kinds, such as Kafka. Components are built; the two brokers are planned in *Shared Artemis broker* and *Kafka broker*.
 - **Biggest open risk:** no real service has run yet. Running `inspect` and `validate` on the real EARs comes before milestone 7.
@@ -265,7 +265,7 @@ services:
 | `runtimes.<name>.profile` | no | Default `standalone.xml`; forced to `standalone-full.xml` if any service on the runtime declares JMS, or the runtime has resource adapters |
 | `services[].name` | yes | Unique; lowercase letters, digits and hyphens (used in container and file names) |
 | `services[].artifact` | yes | `groupId:artifactId` or `groupId:artifactId:classifier` |
-| `services[].version` | no | Omitted = latest release from Nexus |
+| `services[].version` | no | Omitted or `latest` = latest release from Nexus |
 | `services[].runtime` | yes | Must name a key in `runtimes` |
 | `datasources[].driver` | yes | Must name a key in `drivers` |
 | `datasources[].jndi` | yes | Must start with `java:` |
@@ -1160,6 +1160,8 @@ Where the code settles or departs from the text above.
 - **One place:** `EnvironmentReferences` checks and fills in every `${env:NAME}` before the schema check. Before, only repositories, `localRepository` and mounted paths did so, each on its own.
 - **Order:** variables first, then the schema, then `${component:...}`. A bad value is therefore reported like one written in the file, with the variable's name and without the value.
 - **When a value cannot be filled in,** the rules that link several parts of the config are not checked until it is fixed.
+
+- **System properties in the build:** WildFly resolves a system property when it is added, also while the image is built, where the variables do not exist. The `RUN` line therefore sets those that `systemProperties` and `cli` use to `set-at-start`. The configuration stores only the reference, so the real value is read at startup.
 
 ### Modules, resource adapters, WAR files, templates (2026-12-23)
 

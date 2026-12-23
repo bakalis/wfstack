@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class ConfigLoaderTest {
   private static final Map<String, String> SHELL =
@@ -617,5 +618,15 @@ class ConfigLoaderTest {
         .satisfies(f ->
             assertThat(f.message())
                 .contains("datasources[0].password", "environment variable DB_PASS is empty"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"latest", "LATEST", "'${env:DB_USER}'"})
+  void latestIsTheSameAsNoVersion(String version) throws Exception {
+    var yaml = VALID.replace("version: 2.4", "version: " + version);
+    var loaded = loadWith(Map.of("DB_USER", "latest"), yaml);
+
+    assertThat(loaded.findings()).isEmpty();
+    assertThat(loaded.config().service("orders").version()).isNull();
   }
 }

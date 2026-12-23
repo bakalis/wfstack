@@ -58,6 +58,7 @@ class StackIT {
           + " file=" + new String(java.nio.file.Files.readAllBytes(
               java.nio.file.Paths.get("/srv/repo/note.txt"))) + " ");
       out.print("db=" + System.getProperty("it.db") + " ");
+      out.print("secret=" + System.getProperty("it.secret") + System.getProperty("it.user") + " ");
       out.print("queue=" + (context.lookup("java:/jms/queue/It") != null));
       %>\
       """;
@@ -238,7 +239,8 @@ class StackIT {
                   url: jdbc:postgresql://${component:own-db.address}/it
                   user: ${env:DB_USER}
                   password: ${env:DB_PASS}
-              systemProperties: { it.db: '${component:own-db.address}' }
+              systemProperties: { it.db: '${component:own-db.address}', it.secret: '${env:DB_PASS}' }
+              cli: ['/system-property=it.user:add(value="${env:DB_USER}")']
               jms: { queues: [ { name: It, jndi: ['java:/jms/queue/It'] } ] }
           """
               .formatted(name, port, ORACLE_URL, database));
@@ -270,7 +272,8 @@ class StackIT {
                   server,
                   "cat",
                   "/opt/jboss/wildfly/standalone/configuration/standalone-full.xml"))
-          .contains(ORACLE_URL);
+          .contains(ORACLE_URL, "${env.DB_PASS}", "${env.DB_USER}")
+          .doesNotContain("set-at-start", PASSWORD);
       assertThat(
               docker(
                   "exec",
@@ -300,7 +303,9 @@ class StackIT {
           .isEqualTo(
               "Plain=true Xa=true Own=true env=a$b c writes="
                   + (earlierWrites + i + 1)
-                  + " file=note db=own-db:5432 queue=true");
+                  + " file=note db=own-db:5432 secret="
+                  + PASSWORD
+                  + "it queue=true");
     }
   }
 

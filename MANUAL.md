@@ -37,7 +37,7 @@ Otherwise wfstack builds an image from the WildFly download and Eclipse Temurin.
     wfstack redeploy orders      # in the folder of wildfly-stack.yaml
 
 The service must use the version you just built, for example `version: 2.5.0-SNAPSHOT`. A service
-without a version always means the latest release in Nexus. The application is down for a moment while
+without a version, or with `version: latest`, always means the latest release in Nexus. The application is down for a moment while
 it is replaced. For any other change, such as a new datasource, run `wfstack up` again; it only
 replaces the containers that changed.
 
@@ -264,7 +264,7 @@ The key under `drivers` becomes the driver's name in WildFly. Do not use `h2` as
 | `artifact` | `group:artifact`, or `group:artifact:classifier` |
 | `type` | `ear` (default) or `war` |
 | `fileName` | Name of the file in WildFly. Default: the EAR's own name, or `<artifactId>.war` |
-| `version` | Leave out for the latest release in Nexus. Snapshots must be written out |
+| `version` | Leave out, or write `latest`, for the latest release in Nexus. Snapshots must be written out |
 | `runtime` | One of the runtimes |
 | `datasources` | `name`, `jndi`, `driver` and `url` are required; `user`, `password`, `xa`, `pool` and `template` are optional |
 | `jms` | `queues` and `topics`, each with a `name` and a list of `jndi` names |

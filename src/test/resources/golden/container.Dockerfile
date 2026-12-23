@@ -7,7 +7,8 @@ COPY --chown=jboss:jboss start.sh /opt/jboss/wfstack-start.sh
 COPY --chown=jboss:jboss deploy.sh /opt/jboss/wfstack-deploy.sh
 USER jboss
 RUN mkdir -p /tmp/wfstack/incoming
-RUN $JBOSS_HOME/bin/jboss-cli.sh --file=/tmp/wfstack/configure.cli \
+# WildFly wants a value for these now, but stores only their names. The real ones come at start.
+RUN export HOST="${HOST:-set-at-start}" && $JBOSS_HOME/bin/jboss-cli.sh --file=/tmp/wfstack/configure.cli \
  && rm -rf $JBOSS_HOME/standalone/configuration/standalone_xml_history \
            $JBOSS_HOME/standalone/data $JBOSS_HOME/standalone/log $JBOSS_HOME/standalone/tmp
 COPY --chown=jboss:jboss deployments/ $JBOSS_HOME/standalone/deployments/

@@ -363,6 +363,9 @@ class GenerationTest {
         .contains(
             "/system-property=db.address:add(value=\"no:5432\")\n"
                 + "/system-property=u:add(value=\"${env.DB_USER}\")\n");
+    assertThat(layout.composeFile().resolveSibling("wf-old/Dockerfile"))
+        .content()
+        .contains("export DB_USER=\"${DB_USER:-set-at-start}\" && ");
     assertThat(CompatibilityChecker.checkMemory(layout.plan(), 1L << 31).getFirst().message())
         .contains("may use 2560 MB");
     assertThat(new BuildFolderWriter(folder.resolve("work")).readPlan("wfstack-stack"))

@@ -10,7 +10,10 @@ COPY --chown=jboss:jboss modules/ $JBOSS_HOME/modules/
 {% endif %}
 USER jboss
 RUN mkdir -p /tmp/wfstack/incoming
-RUN $JBOSS_HOME/bin/jboss-cli.sh --file=/tmp/wfstack/configure.cli \
+{% if buildVariables is not empty %}
+# WildFly wants a value for these now, but stores only their names. The real ones come at start.
+{% endif %}
+RUN {% for name in buildVariables %}export {{ name }}="${{ "{" }}{{ name }}:-set-at-start}" && {% endfor %}$JBOSS_HOME/bin/jboss-cli.sh --file=/tmp/wfstack/configure.cli \
  && rm -rf $JBOSS_HOME/standalone/configuration/standalone_xml_history \
            $JBOSS_HOME/standalone/data $JBOSS_HOME/standalone/log $JBOSS_HOME/standalone/tmp
 {% if c.mounts is not empty %}

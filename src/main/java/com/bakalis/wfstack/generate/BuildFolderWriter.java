@@ -19,9 +19,12 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Writes everything Docker needs into the build folder. */
 public final class BuildFolderWriter {
@@ -216,7 +219,8 @@ public final class BuildFolderWriter {
   /** Writes the container's folder and returns its image name, which changes with the content. */
   private String writeContainer(
       GeneratedFileWriter writer, ContainerPlan container, String baseIdentity) {
-    Map<String, Object> values = Map.of("c", container);
+    Map<String, Object> values =
+        Map.of("c", container, "buildVariables", resolvedInBuild(container));
     String dockerfile = renderer.render("container/Dockerfile", values);
     String cli = renderer.render("cli/" + container.range() + "/configure.cli", values);
     var identity = new StringBuilder();
@@ -261,6 +265,17 @@ public final class BuildFolderWriter {
         + container.name()
         + ":"
         + Hashing.sha256(identity.toString()).substring(0, 12);
+  }
+
+  /**
+   * Variables that WildFly looks up while the image is built: adding a system property resolves its
+   * value at once, unlike other settings.
+   */
+  private static Set<String> resolvedInBuild(ContainerPlan container) {
+    return Stream.concat(
+            container.systemProperties().values().stream(), container.cliLines().stream())
+        .flatMap(text -> Environment.namesIn(text).stream())
+        .collect(Collectors.toCollection(TreeSet::new));
   }
 
   private static Component component(ComponentPlan plan) {

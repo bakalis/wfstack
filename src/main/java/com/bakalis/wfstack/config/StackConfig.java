@@ -328,6 +328,7 @@ public record StackConfig(
     }
   }
 
+  /** The version is null for the latest release, also when the config says "latest". */
   public record Service(
       String name,
       String artifact,
@@ -342,6 +343,7 @@ public record StackConfig(
       List<String> cli) {
     public Service {
       type = Objects.requireNonNullElse(type, ServiceType.EAR);
+      version = "latest".equalsIgnoreCase(version) ? null : version;
       systemProperties = Objects.requireNonNullElse(systemProperties, Map.of());
       environment = Objects.requireNonNullElse(environment, Map.of());
       datasources = Objects.requireNonNullElse(datasources, List.of());
